@@ -208,6 +208,8 @@ docker compose run --rm traductor --book 123 --no-shelf
 | `ANTHROPIC_API_KEY`, `CLAUDE_MODEL`, `CLAUDE_EFFORT` | — | Claude ([motores de IA](#motores-de-ia-claude-y-chatgpt)) |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | — | ChatGPT ([motores de IA](#motores-de-ia-claude-y-chatgpt)) |
 | `TRADUCTOR_LIMITE_PAGO` | `0` | Tope de caracteres de pago por pasada (0 = sin límite) |
+| `TRADUCTOR_PERSONAJES` | `1` | `0` para traducir sin la ficha de personajes |
+| `TRADUCTOR_FICHAS` | `<trabajo>/personajes.db` | Base de datos de personajes |
 | `TRADUCTOR_SHELF` | `Libros pendientes de traducir` | Estantería de entrada |
 | `TRADUCTOR_DONE_SHELF` | `Libros traducidos` | Estantería de salida |
 | `TZ` | `Europe/Madrid` | Zona horaria |
@@ -353,8 +355,33 @@ traduce ni modifica nada.
   personaje sale poco no pisa lo que otro libro dedujo con más pruebas.
 - **Límites:** es una heurística. Se cuelan algunos gentilicios o planetas, no une a la misma
   persona con dos nombres («Oliver» y «Jole») y no puede deducir el género del narrador en
-  primera persona (sí sugiere quién narra). El editor para corregir la ficha y su uso al
-  traducir son los siguientes pasos.
+  primera persona (sí sugiere quién narra). El editor para corregir la ficha es el siguiente
+  paso; de momento el género del narrador se puede fijar con `--narrador`:
+
+```bash
+python3 traductor/traducir.py "Mi libro.epub" --personajes --narrador femenino
+```
+
+### Género de los personajes al traducir
+
+Al traducir se usa automáticamente la ficha del libro (si el libro no se ha analizado nunca,
+se crea en ese momento). Los motores adivinan el género por el nombre, y con nombres
+inventados o que valen para los dos géneros («Tej was tired») suelen elegir masculino. Por
+eso, antes de enviar cada párrafo, el nombre de cada personaje con género conocido se cambia
+por un **nombre sustituto** claramente femenino o masculino («Laura was tired»); al recibir la
+traducción («Laura estaba cansada») se pone de vuelta el nombre real («Tej estaba cansada»), o
+la traducción fijada en la ficha.
+
+- Funciona con **todos los motores, también los gratuitos**. En una prueba con frases reales de
+  personajes femeninos, Edge pasó de 1 adjetivo femenino y 4 masculinos a 4 femeninos y 1
+  masculino; en 80 párrafos de una novela, ningún sustituto se alteró.
+- Si un motor altera un sustituto, ese párrafo se vuelve a traducir sin él: nunca se pierde
+  ni se inventa texto.
+- Solo con idiomas de destino en alfabeto latino.
+- El **narrador en primera persona** («I was tired») no se resuelve así: si su género está en
+  la ficha, se envía como contexto a DeepL (`context`, que no se cobra) y a los motores de IA.
+  Edge y Google no admiten contexto.
+- `--sin-personajes` (o `TRADUCTOR_PERSONAJES=0`) traduce sin usar la ficha.
 
 ### Bueno saber
 

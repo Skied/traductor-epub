@@ -35,7 +35,8 @@ Rules:
 them) are placeholders: copy them unchanged, in the matching position of the translation.
 - Do not merge, split, add or omit segments, and do not add notes or explanations.
 - If a segment has nothing to translate (numbers, symbols, names), return it unchanged.
-- If the source language is "auto", detect it from the text."""
+- If the source language is "auto", detect it from the text.
+- If the request has "notes" (for example the narrator's gender), follow them."""
 
 ESQUEMA = {
     'type': 'object',
@@ -68,9 +69,11 @@ def disponible(motor):
     return True, ''
 
 
-def _peticion(texts, origen, destino):
-    return json.dumps({'source_language': origen, 'target_language': destino,
-                       'segments': texts}, ensure_ascii=False)
+def _peticion(texts, origen, destino, notas=''):
+    datos = {'source_language': origen, 'target_language': destino, 'segments': texts}
+    if notas:
+        datos['notes'] = notas            # p. ej. el género del narrador
+    return json.dumps(datos, ensure_ascii=False)
 
 
 def _leer(texto, n):
@@ -88,7 +91,7 @@ _clientes = {}
 
 # ------------------------------------------------------------------ Claude
 
-def claude(texts, origen, destino):
+def claude(texts, origen, destino, notas=''):
     import anthropic
     if 'claude' not in _clientes:
         _clientes['claude'] = anthropic.Anthropic(timeout=600, max_retries=2)
@@ -102,7 +105,7 @@ def claude(texts, origen, destino):
             model=CLAUDE_MODEL,
             max_tokens=16000,
             system=SISTEMA,
-            messages=[{'role': 'user', 'content': _peticion(texts, origen, destino)}],
+            messages=[{'role': 'user', 'content': _peticion(texts, origen, destino, notas)}],
             output_config={'effort': CLAUDE_EFFORT,
                            'format': {'type': 'json_schema', 'schema': ESQUEMA}},
             **extra)
@@ -123,7 +126,7 @@ def claude(texts, origen, destino):
 
 # ------------------------------------------------------------------ OpenAI
 
-def openai(texts, origen, destino):
+def openai(texts, origen, destino, notas=''):
     import openai as sdk
     if 'openai' not in _clientes:
         _clientes['openai'] = sdk.OpenAI(timeout=600, max_retries=2)
@@ -132,7 +135,7 @@ def openai(texts, origen, destino):
         resp = client.responses.create(
             model=OPENAI_MODEL,
             instructions=SISTEMA,
-            input=_peticion(texts, origen, destino),
+            input=_peticion(texts, origen, destino, notas),
             text={'format': {'type': 'json_schema', 'name': 'traducciones',
                              'schema': ESQUEMA, 'strict': True}})
     except sdk.RateLimitError as e:

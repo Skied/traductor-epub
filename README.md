@@ -210,6 +210,8 @@ docker compose run --rm traductor --book 123 --no-shelf
 | `ANTHROPIC_API_KEY`, `CLAUDE_MODEL`, `CLAUDE_EFFORT` | — | Claude ([AI engines](#ai-engines-claude-and-chatgpt)) |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | — | ChatGPT ([AI engines](#ai-engines-claude-and-chatgpt)) |
 | `TRADUCTOR_LIMITE_PAGO` | `0` | Cap on paid characters per run (0 = no cap) |
+| `TRADUCTOR_PERSONAJES` | `1` | `0` to translate without the character sheet |
+| `TRADUCTOR_FICHAS` | `<work>/personajes.db` | Character database |
 | `TRADUCTOR_SHELF` | `Libros pendientes de traducir` | Input shelf |
 | `TRADUCTOR_DONE_SHELF` | `Libros traducidos` | Output shelf |
 | `TZ` | `Europe/Madrid` | Time zone |
@@ -355,8 +357,32 @@ neither translates nor modifies anything.
   appears doesn't overwrite what another book deduced with more evidence.
 - **Limits:** it is a heuristic. Some demonyms or planets slip through, the same person under
   two names ("Oliver" and "Jole") is not merged, and the first-person narrator's gender
-  can't be deduced (it suggests who narrates). The editor to correct the sheet and its use
-  during translation are the next steps.
+  can't be deduced (it suggests who narrates). An editor to correct the sheet is the next
+  step; for now the narrator's gender can be set with `--narrador`:
+
+```bash
+python3 traductor/traducir.py "My book.epub" --personajes --narrador femenino
+```
+
+### Character gender when translating
+
+When translating, the book's sheet is used automatically (it is created on the fly if the
+book was never analysed). Engines guess gender from names, and with invented or unisex names
+("Tej was tired") they usually pick masculine. So, before sending each paragraph, the name of
+every character with a known gender is swapped for a clearly feminine or masculine **stand-in
+name** ("Laura was tired"); when the translation comes back ("Laura estaba cansada") the real
+name is put back ("Tej estaba cansada"), or the translation set in the sheet.
+
+- It works with **every engine, free ones included**. In a test with real sentences about
+  female characters, Edge went from 1 feminine and 4 masculine adjectives to 4 feminine and 1
+  masculine; on 80 paragraphs of a novel, no stand-in was altered.
+- If an engine alters a stand-in, that paragraph is translated again without it: no text is
+  ever lost or invented.
+- Only for target languages written in the Latin alphabet.
+- The **first-person narrator** ("I was tired") can't be solved this way: if its gender is set
+  in the sheet, it is sent as context to DeepL (`context`, which is not billed) and to the AI
+  engines. Edge and Google don't accept context.
+- `--sin-personajes` (or `TRADUCTOR_PERSONAJES=0`) translates without using the sheet.
 
 ### Good to know
 

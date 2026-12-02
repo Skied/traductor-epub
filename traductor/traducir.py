@@ -67,6 +67,7 @@ import fichas
 import idiomas
 import motores_ia
 import personajes
+import sustitucion
 
 LIBRARY = os.environ.get('TRADUCTOR_LIBRARY', '/srv/calibre/Mi Biblioteca')
 APP_DB = os.environ.get('TRADUCTOR_APP_DB', '/var/lib/calibre-web/app.db')
@@ -108,6 +109,10 @@ CONVERSOR = os.environ.get('TRADUCTOR_CONVERSOR', 'auto').strip().lower() or 'au
 # Carpeta de importación (Calibre-Web Automated): si se indica, el libro traducido
 # se deja ahí en vez de añadirlo con calibredb, y se espera a que aparezca en la biblioteca
 IMPORTACION = os.environ.get('TRADUCTOR_IMPORTACION', '').strip()
+# usar la ficha de personajes al traducir (nombres sustitutos y narrador como contexto)
+PERSONAJES = os.environ.get('TRADUCTOR_PERSONAJES', '1').strip().lower() not in ('0', 'no', 'false', 'off')
+NOMBRES = None        # sustitucion.Sustituidor del libro que se está traduciendo
+CONTEXTO = ''         # nota para los motores que admiten contexto (DeepL, IA)
 ESPERA_IMPORTACION = int(os.environ.get('TRADUCTOR_ESPERA_IMPORTACION', '600') or 600)
 LIMITE_PAGO = int(os.environ.get('TRADUCTOR_LIMITE_PAGO', '0') or 0)
 BATCH_ITEMS = 25          # fragmentos por petición
@@ -167,6 +172,8 @@ class Translator:
         payload = {'text': texts, 'target_lang': destino, 'tag_handling': 'html'}
         if origen != idiomas.AUTO:
             payload['source_lang'] = origen
+        if CONTEXTO:
+            payload['context'] = CONTEXTO      # orienta la traducción; DeepL no lo cobra
         if DEEPL_FORMALITY:
             payload['formality'] = DEEPL_FORMALITY
         req = urllib.request.Request(DEEPL_URL, data=json.dumps(payload).encode('utf-8'),
@@ -197,12 +204,12 @@ class Translator:
     def _claude(self, texts):
         origen, destino = codigos('claude')
         return motores_ia.claude(texts, '%s (%s)' % (origen, idiomas.nombre(origen)),
-                                 '%s (%s)' % (destino, idiomas.nombre(destino)))
+                                 '%s (%s)' % (destino, idiomas.nombre(destino)), CONTEXTO)
 
     def _openai(self, texts):
         origen, destino = codigos('openai')
         return motores_ia.openai(texts, '%s (%s)' % (origen, idiomas.nombre(origen)),
-                                 '%s (%s)' % (destino, idiomas.nombre(destino)))
+                                 '%s (%s)' % (destino, idiomas.nombre(destino)), CONTEXTO)
 
     def _edge(self, texts):
         origen, destino = codigos('edge')
@@ -552,7 +559,7 @@ def translate_xhtml(data, tr, label=''):
         srcs.append(html.escape(title.text, quote=False))
     if not srcs:
         return data
-    dsts = tr.translate(srcs)
+    dsts = sustitucion.traducir(tr, srcs, NOMBRES)
     if extra:
         title.text = html.unescape(dsts.pop())
     fallos = 0
@@ -927,7 +934,10 @@ def process(library, book_id, use_shelf):
                 % ', '.join(info.get('formats') or []))
             return 'skip'
         out = os.path.join(tmp, 'traducido.epub')
+        preparar_personajes(src, 'calibre:%s:%d' % (uuid_biblioteca(library), book_id),
+                            info['title'], info.get('series') or '', info.get('series_index') or '')
         translate_epub(src, out, tr, metadatos=md)
+        resumen_personajes()
         if IMPORTACION:
             new_id = importar_por_carpeta(library, out, md)
             como = 'importado'
@@ -1056,8 +1066,11 @@ def translate_file(path, output, reiniciar=False):
                 except conversor.ConversionError as e:
                     log('no se puede traducir: %s' % e)
                     return 2
+            titulo, serie, indice = personajes.metadatos_epub(epub)
+            preparar_personajes(epub, 'archivo:' + digest, titulo or src.stem, serie, indice)
             out = os.path.join(tmp, 'traducido.epub')
             translate_epub(epub, out, tr, progreso)
+            resumen_personajes()
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(out, dst)
     except Stop as e:
@@ -1073,8 +1086,11 @@ def translate_file(path, output, reiniciar=False):
     return 0
 
 
+FICHAS = os.environ.get('TRADUCTOR_FICHAS', '').strip()
+
+
 def ruta_fichas():
-    return Path(os.environ.get('TRADUCTOR_FICHAS') or WORK / 'personajes.db')
+    return Path(FICHAS) if FICHAS else WORK / 'personajes.db'
 
 
 def uuid_biblioteca(library):
@@ -1089,6 +1105,52 @@ def uuid_biblioteca(library):
         return fila[0] if fila else 'biblioteca'
     except sqlite3.Error:
         return 'biblioteca'
+
+
+def preparar_personajes(epub, clave, titulo, serie, indice):
+    """Carga la ficha del libro (la crea si el libro no se ha analizado nunca) y prepara
+    los nombres sustitutos y el contexto del narrador para los motores."""
+    global NOMBRES, CONTEXTO
+    NOMBRES, CONTEXTO = None, ''
+    if not PERSONAJES:
+        return
+    try:
+        c = fichas.abrir(ruta_fichas())
+    except (sqlite3.Error, OSError) as e:
+        log('  aviso: no se puede abrir la base de datos de personajes (%s): se traduce sin ficha' % e)
+        return
+    try:
+        analizado = c.execute('SELECT 1 FROM libros WHERE clave = ?', (clave,)).fetchone()
+        if not analizado and SRC in ('en', 'auto'):
+            try:
+                resultado = personajes.analizar_epub(epub)
+            except Exception as e:      # un libro raro no debe impedir traducirlo
+                log('  aviso: no se han podido detectar los personajes (%s)' % e)
+            else:
+                fichas.guardar_analisis(c, clave, titulo, serie, indice, SRC, resultado)
+                log('  personajes detectados: %d' % len(resultado['personajes']))
+        f = fichas.ficha(c, clave, serie)
+    finally:
+        c.close()
+    NOMBRES = sustitucion.Sustituidor(f, DST)
+    n = f['narrador']
+    if n['persona'] == 'primera' and n['genero'] in ('masculino', 'femenino'):
+        quien = 'a woman' if n['genero'] == 'femenino' else 'a man'
+        CONTEXTO = ('The story is narrated in the first person by %s%s: words that refer to '
+                    'the narrator ("I", "me") take the %s gender.'
+                    % (quien, ' (%s)' % n['nombre'] if n.get('nombre') else '',
+                       'feminine' if n['genero'] == 'femenino' else 'masculine'))
+    con = sum(1 for p in f['personajes'] if p['genero'] != 'desconocido')
+    log('  ficha de personajes: %d con género conocido%s%s' % (
+        con, '' if NOMBRES.activo else ' (sin nombres sustitutos para este idioma)',
+        '; narrador %s' % n['genero'] if CONTEXTO else ''))
+
+
+def resumen_personajes():
+    if NOMBRES and NOMBRES.usados:
+        log('  nombres sustitutos en %d fragmentos%s' % (
+            NOMBRES.usados, '; %d se tradujeron sin ellos porque el motor los alteró' % NOMBRES.fallos
+            if NOMBRES.fallos else ''))
 
 
 def mostrar_ficha(f, lugares=()):
@@ -1112,7 +1174,7 @@ def mostrar_ficha(f, lugares=()):
     log('\nficha: %s  (%s)' % (f['ambito'], ruta_fichas()))
 
 
-def detectar_personajes(archivo=None, library=None, book_id=None):
+def detectar_personajes(archivo=None, library=None, book_id=None, narrador=None):
     """Analiza el libro (solo lo lee), guarda la ficha y la muestra."""
     if SRC not in ('en', 'auto'):
         log('aviso: la detección de personajes está pensada para libros en inglés')
@@ -1148,6 +1210,9 @@ def detectar_personajes(archivo=None, library=None, book_id=None):
     c = fichas.abrir(ruta_fichas())
     try:
         amb = fichas.guardar_analisis(c, clave, titulo, serie, indice, SRC, resultado)
+        if narrador:
+            fichas.corregir_narrador(c, amb, persona='primera' if narrador != 'desconocido' else None,
+                                     genero=narrador)
         mostrar_ficha(fichas.ficha(c, clave, serie), resultado['lugares'])
     finally:
         c.close()
@@ -1155,7 +1220,7 @@ def detectar_personajes(archivo=None, library=None, book_id=None):
 
 
 def main():
-    global MOTORES, RESPALDO, USAR_RESPALDO, WORK, CONVERSOR, SRC, DST
+    global MOTORES, RESPALDO, USAR_RESPALDO, WORK, CONVERSOR, SRC, DST, PERSONAJES
     ap = argparse.ArgumentParser(
         description='Traduce libros (por defecto del inglés al castellano): un archivo EPUB '
                     'suelto, un libro de Calibre o la estantería de Calibre-Web.')
@@ -1177,6 +1242,10 @@ def main():
     ap.add_argument('--personajes', action='store_true',
                     help='con un archivo o --book: detecta los personajes del libro (nombre, alias, '
                          'género) y guarda la ficha; no traduce ni modifica nada')
+    ap.add_argument('--narrador', choices=('femenino', 'masculino', 'desconocido'),
+                    help='con --personajes: fija el género del narrador en primera persona')
+    ap.add_argument('--sin-personajes', action='store_true',
+                    help='traducir sin usar la ficha de personajes (sin nombres sustitutos)')
     ap.add_argument('--herramientas', action='store_true',
                     help='muestra qué conversores hay instalados y qué formatos admite cada uno')
     ap.add_argument('-o', '--salida',
@@ -1236,6 +1305,10 @@ def main():
         ap.error('--reiniciar se usa junto con un archivo')
     if a.personajes and not (a.archivo or a.book):
         ap.error('--personajes se usa junto con un archivo o con --book')
+    if a.narrador and not a.personajes:
+        ap.error('--narrador se usa junto con --personajes')
+    if a.sin_personajes:
+        PERSONAJES = False
     if a.motores:
         MOTORES = a.motores
     if a.respaldo:
@@ -1258,8 +1331,8 @@ def main():
     if a.personajes:
         # solo lee el libro: no hace falta motor de traducción
         if a.archivo:
-            return detectar_personajes(archivo=a.archivo)
-        return detectar_personajes(library=a.library, book_id=a.book)
+            return detectar_personajes(archivo=a.archivo, narrador=a.narrador)
+        return detectar_personajes(library=a.library, book_id=a.book, narrador=a.narrador)
     if a.continuar is not None and not (a.de or a.destino):
         # se retoma con los mismos idiomas con los que se empezó
         lista = pendientes()
