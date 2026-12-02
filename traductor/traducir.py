@@ -7,6 +7,10 @@ EPUB de cada libro y lo añade a la biblioteca como libro aparte
 el original de la estantería de pendientes, lo archiva y lo pasa a
 «Libros traducidos».
 
+Con TRADUCTOR_IMPORTACION (Calibre-Web Automated) el libro traducido, con sus
+metadatos dentro del EPUB, se deja en la carpeta de importación en vez de
+añadirlo con calibredb, y se espera a que aparezca en la biblioteca.
+
 Lo traducido se guarda en caché por libro, así que si se corta (fin de la
 ventana nocturna, error de red) la noche siguiente continúa donde lo dejó.
 
@@ -86,6 +90,10 @@ RESPALDO = os.environ.get('TRADUCTOR_RESPALDO', 'edge,google')
 USAR_RESPALDO = os.environ.get('TRADUCTOR_USAR_RESPALDO', '1').strip().lower() not in ('0', 'no', 'false', 'off')
 # herramienta para pasar a EPUB los archivos sueltos: auto, calibre, pandoc o mobi
 CONVERSOR = os.environ.get('TRADUCTOR_CONVERSOR', 'auto').strip().lower() or 'auto'
+# Carpeta de importación (Calibre-Web Automated): si se indica, el libro traducido
+# se deja ahí en vez de añadirlo con calibredb, y se espera a que aparezca en la biblioteca
+IMPORTACION = os.environ.get('TRADUCTOR_IMPORTACION', '').strip()
+ESPERA_IMPORTACION = int(os.environ.get('TRADUCTOR_ESPERA_IMPORTACION', '600') or 600)
 LIMITE_PAGO = int(os.environ.get('TRADUCTOR_LIMITE_PAGO', '0') or 0)
 BATCH_ITEMS = 25          # fragmentos por petición
 BATCH_CHARS = 6000        # caracteres por petición
@@ -513,7 +521,75 @@ def translate_ncx(data, tr):
     return etree.tostring(tree, xml_declaration=True, encoding='utf-8')
 
 
-def translate_epub(src, dst, tr, progreso=None):
+DC = 'http://purl.org/dc/elements/1.1/'
+OPF_NS = 'http://www.idpf.org/2007/opf'
+ID_TIPO = 'traductor'      # tipo del identificador que enlaza la traducción con el original
+
+
+def aplicar_metadatos(opf, md):
+    """Escribe en el OPF los metadatos de la traducción (título, autores,
+    etiquetas, serie, editorial, fecha, sinopsis e identificador), para que
+    quien importe el EPUB (Calibre, Calibre-Web Automated...) los lea del archivo."""
+    meta = opf.find('{*}metadata')
+    if meta is None:
+        return
+    ns_meta = etree.QName(meta).namespace or OPF_NS
+    quitados = set()
+
+    def quitar(el):
+        if el.get('id'):
+            quitados.add('#' + el.get('id'))
+        el.getparent().remove(el)
+
+    reemplazar = ['title', 'creator', 'subject', 'description', 'publisher']
+    if md.get('pubdate'):
+        reemplazar.append('date')
+    for tag in reemplazar:
+        for el in list(meta.findall('{%s}%s' % (DC, tag))):
+            # se conservan traductores, ilustradores... (rol distinto de autor)
+            if tag == 'creator' and el.get('{%s}role' % OPF_NS) not in (None, 'aut'):
+                continue
+            quitar(el)
+    for el in list(meta.findall('{*}meta')):
+        if (el.get('name') in ('calibre:series', 'calibre:series_index', 'calibre:title_sort')
+                or el.get('property') == 'belongs-to-collection'):
+            quitar(el)
+    for el in list(meta.findall('{%s}identifier' % DC)):
+        if el.get('{%s}scheme' % OPF_NS) == ID_TIPO:
+            quitar(el)
+    for el in list(meta.findall('{*}meta')):      # refinamientos EPUB 3 de lo quitado
+        if el.get('refines') in quitados:
+            meta.remove(el)
+
+    def dc(tag, texto, **attrs):
+        el = etree.SubElement(meta, '{%s}%s' % (DC, tag))
+        el.text = texto
+        for k, v in attrs.items():
+            el.set(k, v)
+        return el
+
+    dc('title', md['title'])
+    for autor in md.get('authors') or []:
+        dc('creator', autor, **{'{%s}role' % OPF_NS: 'aut'})
+    for etiqueta in md.get('tags') or []:
+        dc('subject', etiqueta)
+    if md.get('publisher'):
+        dc('publisher', md['publisher'])
+    if md.get('pubdate'):
+        dc('date', md['pubdate'])
+    if md.get('comments'):
+        dc('description', md['comments'])
+    if md.get('identifier'):
+        dc('identifier', md['identifier'], **{'{%s}scheme' % OPF_NS: ID_TIPO})
+    if not meta.findall('{%s}language' % DC):
+        dc('language', DST)
+    if md.get('series'):
+        etree.SubElement(meta, '{%s}meta' % ns_meta, name='calibre:series', content=md['series'])
+        etree.SubElement(meta, '{%s}meta' % ns_meta, name='calibre:series_index',
+                         content=str(md.get('series_index') or 1))
+
+
+def translate_epub(src, dst, tr, progreso=None, metadatos=None):
     zin = zipfile.ZipFile(src)
     container = etree.fromstring(zin.read('META-INF/container.xml'))
     opf_path = container.find('.//{*}rootfile').get('full-path')
@@ -542,6 +618,8 @@ def translate_epub(src, dst, tr, progreso=None):
             elif info.filename == opf_path:
                 for lang in opf.iter('{http://purl.org/dc/elements/1.1/}language'):
                     lang.text = DST
+                if metadatos:
+                    aplicar_metadatos(opf, metadatos)
                 data = etree.tostring(opf, xml_declaration=True, encoding='utf-8')
             comp = zipfile.ZIP_STORED if info.filename == 'mimetype' else zipfile.ZIP_DEFLATED
             zout.writestr(info, data, compress_type=comp)
@@ -579,39 +657,111 @@ def source_epub(info, tmp):
     return None
 
 
-def add_translated(library, info, epub, tr):
+def metadatos_traduccion(info, tr, book_id):
+    """Metadatos del libro traducido a partir de los del original."""
+    authors = info.get('authors') or ''
+    if not isinstance(authors, str):      # calibredb lo da como «A & B»
+        authors = ' & '.join(authors)
+    pubdate = info.get('pubdate') or ''
+    md = {'title': info['title'] + SUFFIX,
+          'authors': [a.strip() for a in authors.split(' & ') if a.strip()],
+          'tags': [t for t in (info.get('tags') or []) if t != TAG] + [TAG],
+          'series': info.get('series') or '',
+          'series_index': info.get('series_index', 1),
+          'publisher': info.get('publisher') or '',
+          'pubdate': '' if pubdate.startswith('0101') else pubdate,
+          'comments': '',
+          'cover': info['cover'] if info.get('cover') and os.path.exists(info['cover']) else '',
+          'identifier': '%s-%d' % (DST, book_id)}
+    if info.get('comments'):
+        try:
+            md['comments'] = tr.translate([info['comments']])[0]
+        except Stop:
+            md['comments'] = info['comments']
+    return md
+
+
+def add_translated(library, epub, md):
     out = calibredb(library, 'add', '--duplicates', epub)
     m = re.search(r'Added book ids?: ([\d, ]+)', out)
     if not m:
         raise RuntimeError('no se pudo añadir el libro: %s' % out.strip())
     new_id = int(m.group(1).split(',')[0])
-    title = info['title'] + SUFFIX
-    tags = [t for t in (info.get('tags') or []) if t != TAG] + [TAG]
-    authors = info.get('authors') or ''
-    if not isinstance(authors, str):      # calibredb lo da como «A & B»
-        authors = ' & '.join(authors)
-    fields = ['title:' + title,
-              'authors:' + authors,
-              'tags:' + ','.join(tags),
-              'languages:spa']
-    if info.get('series'):
-        fields += ['series:' + info['series'], 'series_index:%s' % info.get('series_index', 1)]
-    if info.get('publisher'):
-        fields.append('publisher:' + info['publisher'])
-    if info.get('pubdate') and not info['pubdate'].startswith('0101'):
-        fields.append('pubdate:' + info['pubdate'])
-    if info.get('comments'):
-        try:
-            fields.append('comments:' + tr.translate([info['comments']])[0])
-        except Stop:
-            fields.append('comments:' + info['comments'])
-    if info.get('cover') and os.path.exists(info['cover']):
-        fields.append('cover:' + info['cover'])
+    fields = ['title:' + md['title'],
+              'authors:' + ' & '.join(md['authors']),
+              'tags:' + ','.join(md['tags']),
+              'languages:spa',
+              'identifiers:%s:%s' % (ID_TIPO, md['identifier'])]
+    if md['series']:
+        fields += ['series:' + md['series'], 'series_index:%s' % md['series_index']]
+    if md['publisher']:
+        fields.append('publisher:' + md['publisher'])
+    if md['pubdate']:
+        fields.append('pubdate:' + md['pubdate'])
+    if md['comments']:
+        fields.append('comments:' + md['comments'])
+    if md['cover']:
+        fields.append('cover:' + md['cover'])
     args = ['set_metadata', str(new_id)]
     for f in fields:
         args += ['--field', f]
     calibredb(library, *args)
-    return new_id, title
+    return new_id
+
+
+# -------------------------------------------- carpeta de importación (CWA)
+
+class Pendiente(Exception):
+    """El EPUB está en la carpeta de importación pero aún no aparece en la biblioteca."""
+
+
+def buscar_traduccion(library, md):
+    """ID del libro traducido en la biblioteca: por el identificador que lleva
+    dentro (aunque al importarlo le cambien el título) o, si no, por el título."""
+    c = sqlite3.connect(str(Path(library) / 'metadata.db'), timeout=30)
+    try:
+        row = c.execute('SELECT book FROM identifiers WHERE type = ? AND val = ? '
+                        'ORDER BY book DESC LIMIT 1', (ID_TIPO, md['identifier'])).fetchone()
+        if not row:
+            row = c.execute('SELECT id FROM books WHERE title = ? ORDER BY id DESC LIMIT 1',
+                            (md['title'],)).fetchone()
+        return row[0] if row else None
+    finally:
+        c.close()
+
+
+def nombre_archivo(titulo):
+    limpio = re.sub(r'[\\/:*?"<>|\x00-\x1f]', '_', titulo).strip(' .')
+    return (limpio[:150] or 'libro') + '.epub'
+
+
+def importar_por_carpeta(library, epub, md):
+    """Deja el EPUB traducido en la carpeta de importación y espera a que el
+    importador (Calibre-Web Automated) lo añada a la biblioteca."""
+    nid = buscar_traduccion(library, md)
+    if nid:
+        log('  ya estaba en la biblioteca (libro %d): no se vuelve a enviar' % nid)
+        return nid
+    carpeta = Path(IMPORTACION)
+    destino = carpeta / nombre_archivo(md['title'])
+    if destino.exists():
+        log('  ya está en la carpeta de importación; se espera a que se importe')
+    else:
+        # se escribe con otro nombre y se renombra: el importador nunca ve un archivo a medias
+        parcial = carpeta / ('.' + destino.name + '.part')
+        shutil.copyfile(epub, parcial)
+        os.replace(parcial, destino)
+        log('  dejado en la carpeta de importación como «%s»' % destino.name)
+    limite = time.monotonic() + ESPERA_IMPORTACION
+    while True:
+        nid = buscar_traduccion(library, md)
+        if nid:
+            return nid
+        if time.monotonic() >= limite:
+            raise Pendiente('no aparece en la biblioteca tras %d s: se queda en la estantería y '
+                            'se comprobará en la próxima pasada (sin volver a traducirlo ni '
+                            'enviarlo si ya se importó)' % ESPERA_IMPORTACION)
+        time.sleep(5)
 
 
 # ------------------------------------------------------------ estantería
@@ -682,6 +832,13 @@ def process(library, book_id, use_shelf):
     work = WORK / str(book_id)
     work.mkdir(parents=True, exist_ok=True)
     tr = Translator(work / 'cache.json')
+    md = metadatos_traduccion(info, tr, book_id)
+    if IMPORTACION:
+        nid = buscar_traduccion(library, md)
+        if nid:
+            # se envió en una pasada anterior y el importador ya lo ha añadido
+            log('  la traducción ya está en la biblioteca (libro %d)' % nid)
+            return terminar(book_id, use_shelf, work)
     with tempfile.TemporaryDirectory(dir=WORK) as tmp:
         src = source_epub(info, tmp)
         if not src:
@@ -689,10 +846,20 @@ def process(library, book_id, use_shelf):
                 % ', '.join(info.get('formats') or []))
             return 'skip'
         out = os.path.join(tmp, 'traducido.epub')
-        translate_epub(src, out, tr)
-        new_id, title = add_translated(library, info, out, tr)
-    log('  añadido como libro %d «%s» (%d caracteres enviados esta vez)'
-        % (new_id, title, tr.sent))
+        translate_epub(src, out, tr, metadatos=md)
+        if IMPORTACION:
+            new_id = importar_por_carpeta(library, out, md)
+            como = 'importado'
+        else:
+            new_id = add_translated(library, out, md)
+            como = 'añadido'
+    log('  %s como libro %d «%s» (%d caracteres enviados esta vez)'
+        % (como, new_id, md['title'], tr.sent))
+    return terminar(book_id, use_shelf, work)
+
+
+def terminar(book_id, use_shelf, work):
+    """Con la traducción ya en la biblioteca: estanterías y limpieza de la caché."""
     if use_shelf:
         remove_from_shelf(APP_DB, book_id)
         add_to_done_shelf(APP_DB, book_id)     # el original, no el traducido
@@ -907,6 +1074,12 @@ def main():
         return continuar(a.continuar)
     if a.archivo:
         return translate_file(a.archivo, a.salida, a.reiniciar)
+    if IMPORTACION:
+        if not os.path.isdir(IMPORTACION) or not os.access(IMPORTACION, os.W_OK):
+            log('no se puede escribir en la carpeta de importación %s (TRADUCTOR_IMPORTACION)'
+                % IMPORTACION)
+            return 2
+        log('los libros traducidos se dejan en la carpeta de importación %s' % IMPORTACION)
     ids = [a.book] if a.book else shelf_books(APP_DB)
     use_shelf = not a.no_shelf and (a.book is None or a.book in shelf_books(APP_DB))
     if not ids:
@@ -921,6 +1094,8 @@ def main():
         except Stop as e:
             log('  parado: %s; se sigue la próxima noche' % e)
             return 1
+        except Pendiente as e:   # la traducción está hecha y guardada en caché
+            log('  aviso: %s' % e)
         except Exception as e:  # un libro roto no debe parar a los demás
             errors += 1
             log('  error con el libro %d: %s' % (book_id, e))

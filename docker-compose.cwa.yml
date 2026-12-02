@@ -1,0 +1,11 @@
+# Añadido para Calibre-Web Automated: los libros traducidos entran por su
+# carpeta de importación en vez de añadirse directamente a la biblioteca.
+# Se activa poniendo en .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.cwa.yml
+#   CARPETA_IMPORTACION=/ruta/a/cwa-book-ingest
+services:
+  traductor:
+    environment:
+      TRADUCTOR_IMPORTACION: /importar
+    volumes:
+      - ${CARPETA_IMPORTACION:?pon CARPETA_IMPORTACION en .env}:/importar

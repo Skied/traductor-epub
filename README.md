@@ -5,8 +5,8 @@ Traduce libros EPUB del inglés al castellano. Se puede usar de dos formas:
 - **Por comandos**, para traducir un libro suelto (EPUB, AZW3, MOBI, DOCX…):
   `python3 traductor/traducir.py libro.epub`
   ([guía rápida](#traducir-un-libro-por-comandos-sin-docker)).
-- **Con Calibre-Web (en Docker)**: cada noche traduce los libros que pongas en la estantería
-  **«Libros pendientes de traducir»**.
+- **Con Calibre-Web o [Calibre-Web Automated](#con-calibre-web-automated) (en Docker)**:
+  cada noche traduce los libros que pongas en la estantería **«Libros pendientes de traducir»**.
 
 Con Calibre-Web:
 
@@ -14,7 +14,8 @@ Con Calibre-Web:
   claves. Opcionalmente puede usar **DeepL** o **Google Cloud Translation** (de pago), con
   los gratuitos como respaldo.
 - Añade la traducción a la biblioteca como un libro aparte, **«Título (ES)»**, con idioma
-  español y la etiqueta `Translated`.
+  español, la etiqueta `Translated` y los mismos autores, serie, editorial y etiquetas que el
+  original (la sinopsis, traducida). Esos metadatos van también dentro del propio EPUB.
 - Al terminar, saca el original de la estantería de pendientes, lo archiva y lo pasa a
   **«Libros traducidos»**.
 - Guarda lo traducido en caché: si se corta (fin de la ventana nocturna, error de red),
@@ -39,6 +40,38 @@ El contenedor necesita acceso de **lectura y escritura** a:
 | volumen `datos` | `/datos` | Caché de traducciones |
 
 `PUID`/`PGID` deben ser los del usuario dueño de esas carpetas (`ls -n` para verlos).
+
+### Con Calibre-Web Automated
+
+Funciona con [Calibre-Web Automated](https://github.com/crocodilestick/Calibre-Web-Automated)
+(probado con la versión 4.0.8), que usa la misma biblioteca y las mismas estanterías. Además,
+los libros traducidos pueden entrar **por su carpeta de importación** en vez de añadirse
+directamente a la biblioteca, para que pasen por su proceso normal (revisión del EPUB,
+búsqueda de metadatos, envío automático…).
+
+En `.env`, apunta las rutas a las carpetas de Calibre-Web Automated y añade:
+
+```bash
+BIBLIOTECA=/ruta/a/calibre-library          # la que CWA monta en /calibre-library
+CALIBRE_WEB_CONFIG=/ruta/a/config           # la que CWA monta en /config (tiene app.db)
+COMPOSE_FILE=docker-compose.yml:docker-compose.cwa.yml
+CARPETA_IMPORTACION=/ruta/a/cwa-book-ingest # la que CWA monta en /cwa-book-ingest
+TRADUCTOR_CONVERTIR=0                       # CWA ya convierte a EPUB al importar
+```
+
+Cómo funciona:
+
+- El EPUB traducido lleva dentro título, autores, etiquetas (con `Translated`), serie,
+  editorial, sinopsis traducida e idioma, que CWA lee al importarlo.
+- Se deja en la carpeta **de golpe** (se escribe con otro nombre y se renombra), así que CWA
+  nunca ve un archivo a medias.
+- Espera a que aparezca en la biblioteca (`TRADUCTOR_ESPERA_IMPORTACION`, 600 s por defecto)
+  antes de mover el original a «Libros traducidos». Si tarda más, el libro se queda en
+  pendientes y en la pasada siguiente se comprueba de nuevo, **sin traducirlo ni enviarlo
+  otra vez**.
+- Lleva un identificador `traductor:es-<id del original>` para reconocerlo aunque CWA le
+  cambie el título al buscar metadatos, así que nunca se duplica.
+- CWA guarda una copia de todo lo que importa en `config/processed_books`.
 
 ## Motores de traducción
 
@@ -96,6 +129,8 @@ docker compose run --rm traductor --book 123 --no-shelf
 | `TRADUCTOR_HORA` | `22:00` | Hora de la pasada diaria |
 | `TRADUCTOR_DURACION_MAX` | `5h30m` | Tiempo máximo por pasada |
 | `TRADUCTOR_CONVERTIR` | `1` | `0` para no añadir EPUB a los libros en español |
+| `TRADUCTOR_IMPORTACION` | — | Carpeta de importación (la pone `docker-compose.cwa.yml`) |
+| `TRADUCTOR_ESPERA_IMPORTACION` | `600` | Segundos de espera a que se importe |
 | `TRADUCTOR_MOTORES` | `edge,google` | Motores principales y orden (ver arriba) |
 | `TRADUCTOR_RESPALDO` | `edge,google` | Gratuitos de respaldo y su orden |
 | `TRADUCTOR_USAR_RESPALDO` | `1` | `0` para no usar el respaldo si se acaba la cuota |
