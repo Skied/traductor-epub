@@ -404,7 +404,15 @@ la traducción fijada en la ficha.
 ### Bueno saber
 
 - Una novela tarda entre **20 minutos y un par de horas**, según el motor y su longitud.
-- Si el traductor deforma algún fragmento, se deja en el idioma original y se avisa en pantalla.
+- **Se conserva el formato** (cursiva, negrita, saltos de línea, anclas de página): cada
+  etiqueta del párrafo se envía como una etiqueta neutra numerada (`<x1>…</x1>`, `<x2/>`) sin
+  atributos, que Edge, DeepL, Google Cloud y los motores de IA respetan como marca, y después
+  se cambia por la original. (Enviar las etiquetas reales no funciona: Edge traduce nombres
+  como `span` y atributos como `class`.) En pruebas con capítulos reales se conservaron 254 de
+  254 etiquetas de formato.
+- Si un motor pierde o altera una etiqueta (por ejemplo el Google gratuito), ese párrafo se
+  traduce como antes, sin formato. Si aun así falla, se deja en el idioma original y se avisa
+  en pantalla.
 
 ## Pruebas
 

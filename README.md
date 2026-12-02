@@ -405,8 +405,14 @@ name is put back ("Tej estaba cansada"), or the translation set in the sheet.
 
 - A novel takes between **20 minutes and a couple of hours**, depending on the engine and its
   length.
-- If the translator mangles a fragment, it is left in the original language and a warning is
-  shown.
+- **Formatting is kept** (italics, bold, line breaks, page anchors): each tag in a paragraph is
+  sent as a numbered neutral tag (`<x1>…</x1>`, `<x2/>`) with no attributes, which Edge, DeepL,
+  Google Cloud and the AI engines keep as markup, and it is swapped back for the original one
+  afterwards. (Sending the real tags doesn't work: Edge translates names like `span` and
+  attributes like `class`.) In tests with real chapters, 254 of 254 formatting tags survived.
+- If an engine loses or alters a tag (the free Google engine, for example), that paragraph is
+  translated the old way, without formatting. If even that fails, it is left in the original
+  language and a warning is shown.
 
 ## Tests
 

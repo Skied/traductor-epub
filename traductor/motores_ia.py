@@ -31,6 +31,8 @@ Rules:
 - Return exactly one translation per segment, in the same order, in "translations".
 - Segments are HTML fragments: keep every HTML tag, attribute and entity (such as &amp;, \
 &lt; or &#160;) exactly as written, and translate only the human-readable text.
+- Tags like <x1>…</x1> or <x2/> mark formatting (italics, bold, line breaks): keep each one \
+exactly once, around the translated words that correspond to the original ones.
 - Characters from the Unicode private use area (U+E000 and U+E001, with a number between \
 them) are placeholders: copy them unchanged, in the matching position of the translation.
 - Do not merge, split, add or omit segments, and do not add notes or explanations.

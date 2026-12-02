@@ -122,6 +122,7 @@ GENERO_LIBRO = ''     # género del narrador del libro (si es uno solo)
 GENEROS = {}          # género del narrador de cada capítulo
 NARRADORA = False     # el capítulo que se está traduciendo lo narra una mujer
 CAMBIOS = []          # correcciones hechas en el libro: [(antes, después)]
+FORMATO = {'conservado': 0, 'perdido': 0}   # fragmentos con etiquetas: formato conservado o no
 VER_CORRECCIONES = os.environ.get('TRADUCTOR_VER_CORRECCIONES', '').strip().lower() in ('1', 'si', 'sí', 'yes', 'true')
 ESPERA_IMPORTACION = int(os.environ.get('TRADUCTOR_ESPERA_IMPORTACION', '600') or 600)
 LIMITE_PAGO = int(os.environ.get('TRADUCTOR_LIMITE_PAGO', '0') or 0)
@@ -479,6 +480,67 @@ def inner_html(el):
     return _xmlns.sub('', ''.join(parts)), tags
 
 
+_RE_NEUTRA = re.compile(r'</?x\d+\s*/?>')
+
+
+def inner_neutro(el):
+    """Interior del elemento con cada etiqueta hija cambiada por una neutra numerada
+    (<x1>…</x1>, <x2/>) sin atributos. Edge, DeepL, Google Cloud y la IA las respetan como
+    marcas (no traducen su nombre ni sus atributos, cosa que sí harían con «span class»),
+    y así se conserva el formato (cursiva, negrita...). Un párrafo sin etiquetas queda
+    igual que con inner_html, así que la caché sigue valiendo.
+    Devuelve (texto, {N: (apertura, cierre) o (elemento_vacío,)})."""
+    mapa = {}
+    partes = []
+
+    def esc(t):
+        return html.escape(t, quote=False) if t else ''
+
+    def walk(node):
+        partes.append(esc(node.text))
+        for c in node:
+            if not isinstance(c.tag, str):            # comentarios, instrucciones
+                partes.append(esc(c.tail))
+                continue
+            n = len(mapa) + 1
+            s = _xmlns.sub('', etree.tostring(c, encoding='unicode', with_tail=False))
+            if len(c) == 0 and not (c.text or '').strip():
+                mapa[n] = (s,)                          # <br/>, <img/>, ancla vacía...
+                partes.append('<x%d/>' % n)
+            else:
+                mapa[n] = (s[:s.index('>') + 1], s[s.rindex('</'):])
+                partes.append('<x%d>' % n)
+                walk(c)
+                partes.append('</x%d>' % n)
+            partes.append(esc(c.tail))
+
+    walk(el)
+    return ''.join(partes), mapa
+
+
+def restaurar_neutro(texto, mapa):
+    """Cambia las etiquetas neutras por las originales; None si el motor ha perdido,
+    duplicado o desordenado alguna (entonces se usa el método de siempre)."""
+    for n, partes in mapa.items():
+        if len(partes) == 1:
+            texto = re.sub(r'<x%d\s*>\s*</x%d\s*>|<x%d\s*>(?!.*</x%d\s*>)' % (n, n, n, n),
+                           '<x%d/>' % n, texto, flags=re.S)
+            vacia = re.findall(r'<x%d\s*/>' % n, texto)
+            if len(vacia) != 1:
+                return None
+            texto = re.sub(r'<x%d\s*/>' % n, lambda m: partes[0], texto)
+        else:
+            abre = [m.start() for m in re.finditer(r'<x%d\s*>' % n, texto)]
+            cierra = [m.start() for m in re.finditer(r'</x%d\s*>' % n, texto)]
+            if len(abre) != 1 or len(cierra) != 1 or abre[0] > cierra[0]:
+                return None
+            texto = re.sub(r'<x%d\s*>' % n, lambda m: partes[0], texto)
+            texto = re.sub(r'</x%d\s*>' % n, lambda m: partes[1], texto)
+    if _RE_NEUTRA.search(texto):
+        return None
+    return texto
+
+
 def set_inner_html(el, frag, tags=()):
     def restore(m):
         i = int(m.group(1))
@@ -552,9 +614,9 @@ def translate_xhtml(data, tr, label=''):
     tags_list = []
     for kind, el in found:
         if kind in ('html', 'inline'):
-            text, tags = inner_html(el)
+            text, mapa = inner_neutro(el)           # con etiquetas neutras: conserva el formato
             srcs.append(text)
-            tags_list.append(tags)
+            tags_list.append(mapa)
         elif kind == 'head':
             srcs.append(html.escape(el.text, quote=False))
             tags_list.append(None)
@@ -576,12 +638,25 @@ def translate_xhtml(data, tr, label=''):
     if extra:
         title.text = html.unescape(dsts.pop())
     fallos = 0
-    for (kind, el), dst, tags, src in zip(found, dsts, tags_list, srcs):
+    for (kind, el), dst, mapa, src in zip(found, dsts, tags_list, srcs):
         if kind in ('html', 'inline'):
             # deja intactos la etiqueta y los atributos propios del elemento
             # (p.ej. <span class="...">); solo se traduce su contenido.
-            if not set_inner_html(el, dst, tags):
-                alt = tr.retry_alt(src)
+            restaurado = restaurar_neutro(dst, mapa) if mapa else dst
+            if restaurado is not None and set_inner_html(el, restaurado):
+                if mapa:
+                    FORMATO['conservado'] += 1
+                continue
+            # plan B, el método de siempre: sin formato y con marcadores para lo que no
+            # tiene texto (el motor ha perdido o deformado alguna etiqueta neutra)
+            FORMATO['perdido'] += 1
+            viejo, tags = inner_html(el)
+            alt = sustitucion.traducir(tr, [viejo], NOMBRES)[0]
+            if NARRADORA and CORRECCION and idiomas.base(DST) == 'es':
+                (alt,), cambios = correccion.aplicar([viejo], [alt])
+                CAMBIOS.extend(cambios)
+            if not set_inner_html(el, alt, tags):
+                alt = tr.retry_alt(viejo)
                 if alt is None or not set_inner_html(el, alt, tags):
                     fallos += 1
         elif kind == 'head':
@@ -1182,7 +1257,16 @@ def contexto_narrador(genero, nombre=None):
                'feminine' if genero == 'femenino' else 'masculine'))
 
 
+def resumen_formato():
+    if FORMATO['conservado'] or FORMATO['perdido']:
+        log('  formato (cursiva, negrita, saltos de línea...): conservado en %d fragmentos%s' % (
+            FORMATO['conservado'], '; %d traducidos sin él porque el motor alteró las etiquetas'
+            % FORMATO['perdido'] if FORMATO['perdido'] else ''))
+    FORMATO['conservado'] = FORMATO['perdido'] = 0
+
+
 def resumen_personajes():
+    resumen_formato()
     if NOMBRES and NOMBRES.usados:
         log('  nombres sustitutos en %d fragmentos%s' % (
             NOMBRES.usados, '; %d se tradujeron sin ellos porque el motor los alteró' % NOMBRES.fallos
