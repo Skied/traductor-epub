@@ -1,184 +1,188 @@
-# Traductor de EPUB (por comandos o con Calibre-Web)
+# EPUB translator (command line or with Calibre-Web)
 
-Traduce libros EPUB entre **más de 150 idiomas** (por defecto, del inglés al castellano;
-ver [Idiomas](#idiomas)). Se puede usar de dos formas:
+*[Leer en español](README.es.md)*
 
-- **Por comandos**, para traducir un libro suelto (EPUB, AZW3, MOBI, DOCX…):
-  `python3 traductor/traducir.py libro.epub`
-  ([guía rápida](#traducir-un-libro-por-comandos-sin-docker)).
-- **Con Calibre-Web o [Calibre-Web Automated](#con-calibre-web-automated) (en Docker)**:
-  cada noche traduce los libros que pongas en la estantería **«Libros pendientes de traducir»**.
+Translates EPUB books between **150+ languages** (English → Spanish by default; see
+[Languages](#languages)). It can be used in two ways:
 
-Con Calibre-Web:
+- **From the command line**, to translate a single book (EPUB, AZW3, MOBI, DOCX…):
+  `python3 traductor/traducir.py book.epub`
+  ([quick guide](#translating-a-book-from-the-command-line-without-docker)).
+- **With Calibre-Web or [Calibre-Web Automated](#with-calibre-web-automated) (in Docker)**:
+  every night it translates the books you put on the **"Libros pendientes de traducir"**
+  ("books to translate") shelf.
 
-- Por defecto usa el traductor gratuito de Microsoft Edge y, si falla, el de Google, sin
-  claves. Opcionalmente puede usar **DeepL** o **Google Cloud Translation** (de pago), con
-  los gratuitos como respaldo.
-- Añade la traducción a la biblioteca como un libro aparte, **«Título (ES)»** (o «(FR)»,
-  «(PT-BR)»… según el idioma de destino), con ese idioma, la etiqueta `Translated` y los
-  mismos autores, serie, editorial y etiquetas que el
-  original (la sinopsis, traducida). Esos metadatos van también dentro del propio EPUB.
-- Al terminar, saca el original de la estantería de pendientes, lo archiva y lo pasa a
-  **«Libros traducidos»**.
-- Guarda lo traducido en caché: si se corta (fin de la ventana nocturna, error de red),
-  la pasada siguiente continúa donde lo dejó.
-- Antes de traducir, añade un EPUB a los libros en el idioma de destino que solo tienen AZW3, MOBI, RTF…
-  (los que no se pueden convertir reciben la etiqueta «Sin EPUB»).
+With Calibre-Web:
 
-## Puesta en marcha con Docker
+- By default it uses the free Microsoft Edge translator and, if that fails, Google's, with no
+  keys. Optionally it can use **DeepL** or **Google Cloud Translation** (paid), with the free
+  ones as a fallback.
+- It adds the translation to the library as a separate book, **"Title (ES)"** (or "(FR)",
+  "(PT-BR)"… depending on the target language), with that language, the `Translated` tag and
+  the same authors, series, publisher and tags as the original (and its description,
+  translated). That metadata is also embedded in the EPUB itself.
+- When done, it removes the original from the "to translate" shelf, archives it and moves it
+  to **"Libros traducidos"** ("translated books").
+- Translations are cached: if a run is cut short (end of the nightly window, network error),
+  the next run picks up where it left off.
+- Before translating, it adds an EPUB to books in the target language that only have AZW3,
+  MOBI, RTF… (books that can't be converted get the "Sin EPUB" tag).
+
+The shelf names are configurable (`TRADUCTOR_SHELF`, `TRADUCTOR_DONE_SHELF`). The tool's own
+messages are in Spanish.
+
+## Running with Docker
 
 ```bash
-cp .env.example .env      # y ajusta las rutas, PUID/PGID y la hora
+cp .env.example .env      # then set the paths, PUID/PGID and the time
 docker compose up -d --build
 docker compose logs -f
 ```
 
-El contenedor necesita acceso de **lectura y escritura** a:
+The container needs **read and write** access to:
 
-| En el anfitrión (`.env`) | En el contenedor | Para qué |
+| On the host (`.env`) | In the container | What for |
 |---|---|---|
-| `BIBLIOTECA` | `/biblioteca` | Biblioteca de Calibre (`metadata.db`) |
-| `CALIBRE_WEB_CONFIG` | `/calibre-web` | `app.db` de Calibre-Web (estanterías) |
-| volumen `datos` | `/datos` | Caché de traducciones |
+| `BIBLIOTECA` | `/biblioteca` | Calibre library (`metadata.db`) |
+| `CALIBRE_WEB_CONFIG` | `/calibre-web` | Calibre-Web's `app.db` (shelves) |
+| `datos` volume | `/datos` | Translation cache |
 
-`PUID`/`PGID` deben ser los del usuario dueño de esas carpetas (`ls -n` para verlos).
+`PUID`/`PGID` must be those of the user who owns those folders (`ls -n` shows them).
 
-### Con Calibre-Web Automated
+### With Calibre-Web Automated
 
-Funciona con [Calibre-Web Automated](https://github.com/crocodilestick/Calibre-Web-Automated)
-(probado con la versión 4.0.8), que usa la misma biblioteca y las mismas estanterías. Además,
-los libros traducidos pueden entrar **por su carpeta de importación** en vez de añadirse
-directamente a la biblioteca, para que pasen por su proceso normal (revisión del EPUB,
-búsqueda de metadatos, envío automático…).
+It works with [Calibre-Web Automated](https://github.com/crocodilestick/Calibre-Web-Automated)
+(tested with version 4.0.8), which uses the same library and shelves. In addition, translated
+books can come in **through its ingest folder** instead of being added straight to the
+library, so they go through its normal pipeline (EPUB fixer, metadata fetch, auto-send…).
 
-En `.env`, apunta las rutas a las carpetas de Calibre-Web Automated y añade:
+In `.env`, point the paths to Calibre-Web Automated's folders and add:
 
 ```bash
-BIBLIOTECA=/ruta/a/calibre-library          # la que CWA monta en /calibre-library
-CALIBRE_WEB_CONFIG=/ruta/a/config           # la que CWA monta en /config (tiene app.db)
+BIBLIOTECA=/path/to/calibre-library          # the one CWA mounts at /calibre-library
+CALIBRE_WEB_CONFIG=/path/to/config           # the one CWA mounts at /config (has app.db)
 COMPOSE_FILE=docker-compose.yml:docker-compose.cwa.yml
-CARPETA_IMPORTACION=/ruta/a/cwa-book-ingest # la que CWA monta en /cwa-book-ingest
-TRADUCTOR_CONVERTIR=0                       # CWA ya convierte a EPUB al importar
+CARPETA_IMPORTACION=/path/to/cwa-book-ingest # the one CWA mounts at /cwa-book-ingest
+TRADUCTOR_CONVERTIR=0                        # CWA already converts to EPUB on ingest
 ```
 
-Cómo funciona:
+How it works:
 
-- El EPUB traducido lleva dentro título, autores, etiquetas (con `Translated`), serie,
-  editorial, sinopsis traducida e idioma, que CWA lee al importarlo.
-- Se deja en la carpeta **de golpe** (se escribe con otro nombre y se renombra), así que CWA
-  nunca ve un archivo a medias.
-- Espera a que aparezca en la biblioteca (`TRADUCTOR_ESPERA_IMPORTACION`, 600 s por defecto)
-  antes de mover el original a «Libros traducidos». Si tarda más, el libro se queda en
-  pendientes y en la pasada siguiente se comprueba de nuevo, **sin traducirlo ni enviarlo
-  otra vez**.
-- Lleva un identificador `traductor:<idioma>-<id del original>` (p. ej. `es-42`) para reconocerlo aunque CWA le
-  cambie el título al buscar metadatos, así que nunca se duplica.
-- CWA guarda una copia de todo lo que importa en `config/processed_books`.
+- The translated EPUB carries its title, authors, tags (including `Translated`), series,
+  publisher, translated description and language, which CWA reads on ingest.
+- It is placed in the folder **all at once** (written under another name and then renamed),
+  so CWA never sees a half-written file.
+- It waits for the book to show up in the library (`TRADUCTOR_ESPERA_IMPORTACION`, 600 s by
+  default) before moving the original to "Libros traducidos". If it takes longer, the book
+  stays on the "to translate" shelf and is checked again on the next run, **without
+  translating or sending it again**.
+- It carries a `traductor:<language>-<original id>` identifier (e.g. `es-42`) so it is
+  recognised even if CWA changes its title when fetching metadata, so it is never duplicated.
+- CWA keeps a copy of everything it ingests in `config/processed_books`.
 
-## Idiomas
+## Languages
 
-`TRADUCTOR_ORIGEN` y `TRADUCTOR_DESTINO` (o `--de` y `--a` por comandos) eligen los idiomas.
-Admite los mismos que ofrecen los motores en el plugin Ebook Translator de Calibre:
-**156 en Edge, 194 en Google y 125 en DeepL**.
+`TRADUCTOR_ORIGEN` and `TRADUCTOR_DESTINO` (or `--de` and `--a` on the command line) choose
+the languages. It supports the same ones the engines offer in Calibre's Ebook Translator
+plugin: **156 in Edge, 194 in Google and 125 in DeepL**.
 
 ```bash
-python3 traductor/traducir.py --idiomas              # lista completa y qué motor admite cada uno
-python3 traductor/traducir.py libro.epub --a fr      # inglés -> francés
-python3 traductor/traducir.py libro.epub --a pt-BR   # portugués de Brasil (pt-PT: de Portugal)
-python3 traductor/traducir.py livre.epub --de auto   # detectar el idioma original
+python3 traductor/traducir.py --idiomas              # full list and which engine supports each
+python3 traductor/traducir.py book.epub --a fr       # English -> French
+python3 traductor/traducir.py book.epub --a pt-BR    # Brazilian Portuguese (pt-PT: European)
+python3 traductor/traducir.py livre.epub --de auto   # detect the original language
 ```
 
-- Los códigos se escriben como en Google o BCP 47: `es`, `ca`, `eu`, `gl`, `fr`, `de`, `it`,
-  `pt-BR`, `pt-PT`, `zh-CN` (chino simplificado), `zh-TW` (tradicional), `ja`, `ar`, `he`…
-  Cada motor recibe el código en su propio formato (Edge `zh-Hans`, Google `iw` para el
-  hebreo, DeepL `PT-BR`…).
-- Si un motor de la lista no admite el idioma, se omite con un aviso y se usa el siguiente.
-- `auto` (solo como origen) deja que el motor detecte el idioma del libro.
-- El título lleva el código de destino (« (FR)», « (PT-BR)»…); `TRADUCTOR_SUFIJO` lo cambia.
-- Para árabe, hebreo, persa, urdu… el EPUB se marca como escrito de derecha a izquierda.
-- Un mismo libro se puede traducir a varios idiomas: cada traducción tiene su propia caché.
-- La lista de idiomas (`traductor/idiomas.json`) se genera desde las fuentes oficiales de
-  Microsoft, Google y DeepL con `python3 herramientas/actualizar_idiomas.py`.
+- Codes are written as in Google or BCP 47: `es`, `ca`, `eu`, `gl`, `fr`, `de`, `it`, `pt-BR`,
+  `pt-PT`, `zh-CN` (simplified Chinese), `zh-TW` (traditional), `ja`, `ar`, `he`… Each engine
+  receives the code in its own format (Edge `zh-Hans`, Google `iw` for Hebrew, DeepL `PT-BR`…).
+- If an engine in the list doesn't support the language, it is skipped with a warning and the
+  next one is used.
+- `auto` (source only) lets the engine detect the book's language.
+- The title gets the target code (" (FR)", " (PT-BR)"…); `TRADUCTOR_SUFIJO` changes it.
+- For Arabic, Hebrew, Persian, Urdu… the EPUB is marked as right-to-left.
+- The same book can be translated into several languages: each translation has its own cache.
+- The language list (`traductor/idiomas.json`) is generated from Microsoft's, Google's and
+  DeepL's official sources with `python3 herramientas/actualizar_idiomas.py`.
 
-## Motores de traducción
+## Translation engines
 
-La lista de motores se forma en dos partes:
+The engine list is built in two parts:
 
-1. **`TRADUCTOR_MOTORES`**: los principales, en orden (pueden ser de pago o gratuitos).
-2. **`TRADUCTOR_RESPALDO`**: los gratuitos que se añaden detrás, en el orden que pongas
-   (`edge,google` o `google,edge`), para cuando los principales fallan o se quedan sin cuota.
-   Con **`TRADUCTOR_USAR_RESPALDO=0`** no se usan: si se acaba la cuota, la traducción se para
-   y sigue en la próxima pasada (útil si solo quieres la calidad de DeepL).
+1. **`TRADUCTOR_MOTORES`**: the main ones, in order (paid or free).
+2. **`TRADUCTOR_RESPALDO`**: free engines appended after them, in the order you set
+   (`edge,google` or `google,edge`), for when the main ones fail or run out of quota.
+   With **`TRADUCTOR_USAR_RESPALDO=0`** they are not used: if the quota runs out, translation
+   stops and continues on the next run (useful if you only want DeepL's quality).
 
-Si un motor falla varias veces, rechaza la clave o se queda sin cuota, el resto de la pasada
-sigue con el siguiente; en la pasada siguiente se vuelve a empezar por el primero.
+If an engine fails several times, rejects the key or runs out of quota, the rest of the run
+continues with the next one; the next run starts again from the first.
 
-| Motor | Tipo | Necesita |
+| Engine | Type | Needs |
 |---|---|---|
-| `deepl` | De pago (o plan gratuito de 500 000 caracteres/mes) | `DEEPL_API_KEY` |
-| `google-cloud` | De pago | `GOOGLE_API_KEY` con *Cloud Translation API* activada |
-| `edge` | Gratuito, no oficial | — |
-| `google` | Gratuito, no oficial | — |
+| `deepl` | Paid (or free plan, 500,000 characters/month) | `DEEPL_API_KEY` |
+| `google-cloud` | Paid | `GOOGLE_API_KEY` with *Cloud Translation API* enabled |
+| `edge` | Free, unofficial | — |
+| `google` | Free, unofficial | — |
 
-Ejemplos:
+Examples:
 
-| Configuración | Orden resultante |
+| Configuration | Resulting order |
 |---|---|
-| *(por defecto)* | Edge → Google |
+| *(default)* | Edge → Google |
 | `TRADUCTOR_MOTORES=deepl` | DeepL → Edge → Google |
 | `TRADUCTOR_MOTORES=deepl` + `TRADUCTOR_RESPALDO=google,edge` | DeepL → Google → Edge |
 | `TRADUCTOR_MOTORES=deepl,google-cloud` | DeepL → Google Cloud → Edge → Google |
-| `TRADUCTOR_MOTORES=deepl` + `TRADUCTOR_USAR_RESPALDO=0` | Solo DeepL; si se acaba la cuota, se para |
+| `TRADUCTOR_MOTORES=deepl` + `TRADUCTOR_USAR_RESPALDO=0` | DeepL only; stops when the quota runs out |
 
-- Las claves del plan gratuito de DeepL (terminan en `:fx`) usan su servidor gratuito
-  automáticamente.
-- `DEEPL_FORMALITY` elige el tratamiento: `less` (tú), `more` (usted) o `prefer_less` / `prefer_more`.
-- `TRADUCTOR_LIMITE_PAGO` pone un tope de caracteres enviados a los motores de pago **en cada
-  pasada**; al alcanzarlo se sigue con el siguiente motor. Una novela suele tener entre
-  400 000 y 1 000 000 de caracteres.
-- Un motor de pago sin clave se omite con un aviso en el registro.
-- Lo ya traducido se guarda en caché, así que un libro cortado a medias no se vuelve a pagar.
+- DeepL free-plan keys (ending in `:fx`) use its free server automatically.
+- `DEEPL_FORMALITY` chooses the tone: `less` (informal), `more` (formal) or
+  `prefer_less` / `prefer_more`.
+- `TRADUCTOR_LIMITE_PAGO` caps the characters sent to paid engines **per run**; once reached,
+  it continues with the next engine. A novel usually has 400,000 to 1,000,000 characters.
+- A paid engine without a key is skipped with a warning in the log.
+- Translated text is cached, so a book cut short is not paid for twice.
 
-## Uso manual
+## Manual use
 
 ```bash
-# una pasada ahora mismo (conversión + traducción de la estantería)
+# one run right now (conversion + translating the shelf)
 docker compose run --rm traductor ahora
 
-# un libro concreto, sin tocar las estanterías (para probar)
+# a specific book, without touching the shelves (for testing)
 docker compose run --rm traductor --book 123 --no-shelf
 ```
 
 ## Variables
 
-| Variable | Por defecto | Descripción |
+| Variable | Default | Description |
 |---|---|---|
-| `TRADUCTOR_HORA` | `22:00` | Hora de la pasada diaria |
-| `TRADUCTOR_DURACION_MAX` | `5h30m` | Tiempo máximo por pasada |
-| `TRADUCTOR_ORIGEN` | `en` | Idioma original (o `auto`) |
-| `TRADUCTOR_DESTINO` | `es` | Idioma al que traducir |
-| `TRADUCTOR_SUFIJO` | ` (ES)` | Lo que se añade al título (por defecto, el código de destino) |
-| `TRADUCTOR_CONVERTIR` | `1` | `0` para no añadir EPUB a los libros en el idioma de destino |
-| `TRADUCTOR_IMPORTACION` | — | Carpeta de importación (la pone `docker-compose.cwa.yml`) |
-| `TRADUCTOR_ESPERA_IMPORTACION` | `600` | Segundos de espera a que se importe |
-| `TRADUCTOR_MOTORES` | `edge,google` | Motores principales y orden (ver arriba) |
-| `TRADUCTOR_RESPALDO` | `edge,google` | Gratuitos de respaldo y su orden |
-| `TRADUCTOR_USAR_RESPALDO` | `1` | `0` para no usar el respaldo si se acaba la cuota |
-| `DEEPL_API_KEY` | — | Clave de DeepL |
-| `DEEPL_FORMALITY` | — | Tratamiento en DeepL |
-| `GOOGLE_API_KEY` | — | Clave de Google Cloud Translation |
-| `TRADUCTOR_LIMITE_PAGO` | `0` | Tope de caracteres de pago por pasada (0 = sin límite) |
-| `TRADUCTOR_SHELF` | `Libros pendientes de traducir` | Estantería de entrada |
-| `TRADUCTOR_DONE_SHELF` | `Libros traducidos` | Estantería de salida |
-| `TZ` | `Europe/Madrid` | Zona horaria |
+| `TRADUCTOR_HORA` | `22:00` | Time of the daily run |
+| `TRADUCTOR_DURACION_MAX` | `5h30m` | Maximum time per run |
+| `TRADUCTOR_ORIGEN` | `en` | Original language (or `auto`) |
+| `TRADUCTOR_DESTINO` | `es` | Language to translate into |
+| `TRADUCTOR_SUFIJO` | ` (ES)` | Added to the title (by default, the target code) |
+| `TRADUCTOR_CONVERTIR` | `1` | `0` to not add EPUBs to books in the target language |
+| `TRADUCTOR_IMPORTACION` | — | Ingest folder (set by `docker-compose.cwa.yml`) |
+| `TRADUCTOR_ESPERA_IMPORTACION` | `600` | Seconds to wait for the ingest |
+| `TRADUCTOR_MOTORES` | `edge,google` | Main engines and their order (see above) |
+| `TRADUCTOR_RESPALDO` | `edge,google` | Free fallback engines and their order |
+| `TRADUCTOR_USAR_RESPALDO` | `1` | `0` to not use the fallback when the quota runs out |
+| `DEEPL_API_KEY` | — | DeepL key |
+| `DEEPL_FORMALITY` | — | DeepL tone |
+| `GOOGLE_API_KEY` | — | Google Cloud Translation key |
+| `TRADUCTOR_LIMITE_PAGO` | `0` | Cap on paid characters per run (0 = no cap) |
+| `TRADUCTOR_SHELF` | `Libros pendientes de traducir` | Input shelf |
+| `TRADUCTOR_DONE_SHELF` | `Libros traducidos` | Output shelf |
+| `TZ` | `Europe/Madrid` | Time zone |
 
-## Traducir un libro por comandos (sin Docker)
+## Translating a book from the command line (without Docker)
 
-Para traducir un EPUB suelto no hace falta Calibre-Web ni Docker: solo Python 3 y `lxml`.
-Por comandos **solo traduce**: lee tu archivo y crea uno nuevo traducido, sin tocar ninguna
-biblioteca de Calibre. Ejecutado sin argumentos solo muestra la ayuda.
+Translating a single EPUB needs neither Calibre-Web nor Docker: just Python 3 and `lxml`.
+From the command line it **only translates**: it reads your file and creates a new translated
+one, without touching any Calibre library. Run with no arguments, it only shows the help.
 
-### 1. Instalar
+### 1. Install
 
 **Linux (Debian/Ubuntu)**
 ```bash
@@ -188,9 +192,9 @@ cd traductor-epub
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
-Después, usa `.venv/bin/python` en lugar de `python3` en los comandos de abajo.
+Then use `.venv/bin/python` instead of `python3` in the commands below.
 
-**Windows** (con [Python](https://www.python.org/downloads/) instalado)
+**Windows** (with [Python](https://www.python.org/downloads/) installed)
 ```powershell
 winget install JohnMacFarlane.Pandoc
 git clone https://github.com/Skied/traductor-epub.git
@@ -198,114 +202,119 @@ cd traductor-epub
 py -m pip install -r requirements.txt
 ```
 
-Para traducir **solo EPUB** basta con Python y `lxml`; pandoc y `mobi` sirven para los
-demás formatos (ver [Otros formatos](#otros-formatos)).
+To translate **EPUB only**, Python and `lxml` are enough; pandoc and `mobi` are for other
+formats (see [Other formats](#other-formats)).
 
-### 2. Traducir
+### 2. Translate
 
 ```bash
-python3 traductor/traducir.py "Mi libro.epub"
+python3 traductor/traducir.py "My book.epub"
 ```
 
-En Windows, `py traductor\traducir.py "Mi libro.epub"`.
+On Windows, `py traductor\traducir.py "My book.epub"`.
 
-Crea **`Mi libro (ES).epub`** junto al original. Con `--a fr` crea `Mi libro (FR).epub`, y
-así con cualquier [idioma](#idiomas). Más opciones:
+It creates **`My book (ES).epub`** next to the original. With `--a fr` it creates
+`My book (FR).epub`, and so on for any [language](#languages). More options:
 
 ```bash
-# elegir el nombre del archivo traducido
-python3 traductor/traducir.py "Mi libro.epub" -o "traducido.epub"
+# choose the name of the translated file
+python3 traductor/traducir.py "My book.epub" -o "translated.epub"
 
-# usar DeepL (y los gratuitos si se acaba la cuota)
-DEEPL_API_KEY="tu-clave" python3 traductor/traducir.py "Mi libro.epub" --motores deepl
+# use DeepL (and the free engines if the quota runs out)
+DEEPL_API_KEY="your-key" python3 traductor/traducir.py "My book.epub" --motores deepl
 
-# solo DeepL: si se acaba la cuota, se para en vez de seguir con los gratuitos
-DEEPL_API_KEY="tu-clave" python3 traductor/traducir.py "Mi libro.epub" --motores deepl --sin-respaldo
+# DeepL only: stop when the quota runs out instead of falling back to the free engines
+DEEPL_API_KEY="your-key" python3 traductor/traducir.py "My book.epub" --motores deepl --sin-respaldo
 
-# cambiar el orden de los gratuitos de respaldo
-python3 traductor/traducir.py "Mi libro.epub" --respaldo google,edge
+# change the order of the free fallback engines
+python3 traductor/traducir.py "My book.epub" --respaldo google,edge
 
-# ver todas las opciones
+# see all options
 python3 traductor/traducir.py --help
 ```
 
-En Windows (PowerShell), la clave se pone antes así: `$env:DEEPL_API_KEY="tu-clave"`.
+On Windows (PowerShell), set the key first like this: `$env:DEEPL_API_KEY="your-key"`.
 
-### 3. Continuar una traducción que se cortó
+### 3. Resuming an interrupted translation
 
-Si se corta (`Ctrl+C`, sin red, cuota agotada con `--sin-respaldo`…), lo traducido no se
-pierde:
+If it is interrupted (`Ctrl+C`, no network, quota exhausted with `--sin-respaldo`…), the
+translated text is not lost:
 
 ```bash
-# ver las traducciones a medias y cuánto llevan
+# list unfinished translations and their progress
 python3 traductor/traducir.py --pendientes
 
-# seguir con la última por donde se quedó
+# resume the latest one where it left off
 python3 traductor/traducir.py --continuar
 
-# seguir con otra de la lista (la 2.ª, por ejemplo)
+# resume another one from the list (the 2nd, for example)
 python3 traductor/traducir.py --continuar 2
 
-# empezar un libro de cero, descartando lo traducido antes
-python3 traductor/traducir.py "Mi libro.epub" --reiniciar
+# start a book from scratch, discarding what was translated before
+python3 traductor/traducir.py "My book.epub" --reiniciar
 ```
 
 ```text
 $ python3 traductor/traducir.py --pendientes
 traducciones a medias (la primera es la que retoma --continuar):
-  1. /home/ana/libros/Mi libro.epub 33% (10/30 páginas, 2026-12-02T18:34:18)
-     -> /home/ana/libros/Mi libro (ES).epub
+  1. /home/ana/books/My book.epub 33% (en -> es, 10/30 páginas, 2026-12-02T18:34:18)
+     -> /home/ana/books/My book (ES).epub
 ```
 
-Repetir el mismo comando del principio también continúa donde lo dejó. Al retomar se
-pueden usar otros motores (por ejemplo, `--continuar --motores deepl` cuando se renueve la
-cuota). Lo ya traducido se guarda en `~/.cache/traductor-epub` y se borra al terminar.
+Running the original command again also resumes where it left off, and `--continuar` uses
+the same languages the translation started with. You can switch engines when resuming (e.g.
+`--continuar --motores deepl` once the quota renews). Translated text is kept in
+`~/.cache/traductor-epub` and deleted when finished.
 
-### Otros formatos
+### Other formats
 
-Si el libro no es EPUB, se convierte antes a EPUB en una carpeta temporal (el original no se
-toca) con lo que tengas instalado:
+If the book isn't an EPUB, it is first converted to EPUB in a temporary folder (the original
+is not touched) with whatever you have installed:
 
-| Formato | Con Calibre | Sin Calibre |
+| Format | With Calibre | Without Calibre |
 |---|---|---|
-| DOCX, ODT, FB2, RTF, HTML, TXT, Markdown | ✅ | ✅ con **pandoc** |
-| AZW3, AZW (Kindle moderno) | ✅ | ✅ con la librería **`mobi`** |
-| MOBI antiguo | ✅ | ✅ con **`mobi` + pandoc** (la maquetación puede quedar más simple) |
-| PDF | ⚠️ resultado regular | ❌ |
-| Libros con DRM | ❌ | ❌ |
+| DOCX, ODT, FB2, RTF, HTML, TXT, Markdown | ✅ | ✅ with **pandoc** |
+| AZW3, AZW (modern Kindle) | ✅ | ✅ with the **`mobi`** library |
+| Old MOBI | ✅ | ✅ with **`mobi` + pandoc** (layout may be simpler) |
+| PDF | ⚠️ mediocre results | ❌ |
+| DRM-protected books | ❌ | ❌ |
 
-Si está [Calibre](https://calibre-ebook.com/) instalado se usa Calibre; si no, pandoc o
-`mobi` según el formato. Si falta la herramienta necesaria, el mensaje dice cuál instalar.
+If [Calibre](https://calibre-ebook.com/) is installed it is used; otherwise pandoc or `mobi`,
+depending on the format. If the required tool is missing, the message says what to install.
 
 ```bash
-# qué conversores tienes instalados
+# which converters you have installed
 python3 traductor/traducir.py --herramientas
 
-# usar pandoc aunque tengas Calibre
-python3 traductor/traducir.py "Mi libro.docx" --conversor pandoc
+# use pandoc even if Calibre is installed
+python3 traductor/traducir.py "My book.docx" --conversor pandoc
 ```
 
-### Bueno saber
+### Good to know
 
-- Una novela tarda entre **20 minutos y un par de horas**, según el motor y su longitud.
-- Si el traductor deforma algún fragmento, se deja en el idioma original y se avisa en pantalla.
+- A novel takes between **20 minutes and a couple of hours**, depending on the engine and its
+  length.
+- If the translator mangles a fragment, it is left in the original language and a warning is
+  shown.
 
-
-## Pruebas
+## Tests
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-Simulan las respuestas de los servicios: no se conectan a ninguno ni gastan cuota.
+They simulate the services' responses: they don't connect to any of them or use any quota.
 
-## Avisos
+## Notes
 
-- En el modo Calibre-Web (Docker) escribe directamente en `app.db` de Calibre-Web y usa
-  `calibredb` sobre la biblioteca,
-  igual que la versión instalada a mano.
-- Los traductores de Edge y Google son servicios gratuitos no oficiales: pueden cambiar o
-  limitar peticiones en cualquier momento.
-- Las claves de DeepL y Google van en `.env`, que está en `.gitignore`: no lo subas nunca.
-- Los motores de pago facturan por carácter enviado; revisa sus precios y usa
-  `TRADUCTOR_LIMITE_PAGO` si quieres un tope.
+- In Calibre-Web mode (Docker) it writes directly to Calibre-Web's `app.db` and uses
+  `calibredb` on the library.
+- The Edge and Google translators are free, unofficial services: they may change or
+  rate-limit requests at any time.
+- DeepL and Google keys go in `.env`, which is in `.gitignore`: never commit it.
+- Paid engines bill per character sent; check their prices and use `TRADUCTOR_LIMITE_PAGO`
+  if you want a cap.
+
+## License
+
+[MIT](LICENSE)
