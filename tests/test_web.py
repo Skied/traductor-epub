@@ -60,6 +60,8 @@ class Miniweb(unittest.TestCase):
         datos = {}
         for m in re.finditer(r'<input type="(?:hidden|text)" name="([^"]+)" value="([^"]*)"', html_):
             datos[m.group(1)] = web.html.unescape(m.group(2))
+        for m in re.finditer(r'<input type="checkbox" name="([^"]+)" checked', html_):
+            datos[m.group(1)] = 'on'                       # las desmarcadas no se envían
         for m in re.finditer(r'<select name="([^"]+)">(.*?)</select>', html_, re.S):
             sel = re.search(r'<option value="([^"]*)" selected', m.group(2))
             datos[web.html.unescape(m.group(1))] = web.html.unescape(sel.group(1)) if sel else ''
@@ -97,7 +99,8 @@ class Miniweb(unittest.TestCase):
         self.assertNotIn('>desconocido</option>', html_)
         marcus = self.id_de('Marcus')
         self.assertEqual(datos['p%d_traduccion' % marcus], 'Marcus')     # relleno con el mismo nombre
-        self.assertEqual(datos['p%d_personaje' % marcus], 'si')
+        self.assertEqual(datos['p%d_personaje' % marcus], 'on')          # interruptor marcado = sí
+        self.assertIn('class="interruptor"', html_)
 
     def test_guardar_sin_tocar_nada_no_cambia_nada(self):
         datos, _ = self.formulario()
@@ -110,7 +113,7 @@ class Miniweb(unittest.TestCase):
         marcus, mom = self.id_de('Marcus'), self.id_de('Mom')
         datos['p%d_genero' % marcus] = 'femenino'
         datos['p%d_traduccion' % marcus] = 'Marco'
-        datos['p%d_personaje' % mom] = 'no'
+        del datos['p%d_personaje' % mom]                                  # desmarcado = no es personaje
         datos['n_persona'], datos['n_genero'] = 'primera', 'femenino'
         datos['cap|calibre:u:2|c2.xhtml'] = 'Elena'
         estado, _, cab = self.pedir('/ficha', datos)

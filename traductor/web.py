@@ -30,8 +30,7 @@ import fichas  # noqa: E402
 
 GENEROS = ('femenino', 'masculino', 'desconocido')
 PERSONAS = ('primera', 'tercera', 'varios')
-SI_NO = ('si', 'no')
-ETIQUETAS = {'desconocido': 'indefinido', 'si': 'sí'}   # lo que se ve; en la base sigue el valor
+ETIQUETAS = {'desconocido': 'indefinido'}   # lo que se ve; en la base sigue el valor
 POCAS = 5          # personajes con menos menciones van plegados
 
 ESTILO = """
@@ -54,6 +53,15 @@ a{color:var(--a)}input[type=text],select{font:inherit;padding:4px 6px;border:1px
 .oculto{display:none}label.chk{display:flex;gap:6px;align-items:center;white-space:nowrap}
 .etiqueta{display:inline-block;padding:1px 7px;border-radius:10px;font-size:12px;background:#eef1f8;color:var(--s)}
 .f{background:#fde8f1;color:#9b2c5c}.m{background:#e6effd;color:#2a52a8}
+.interruptor{display:inline-flex;gap:8px;align-items:center;cursor:pointer;user-select:none}
+.interruptor input{position:absolute;opacity:0;width:1px;height:1px}
+.pista{position:relative;width:36px;height:20px;border-radius:10px;background:#c9ceda;transition:background .15s}
+.pista::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;
+ background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s}
+.interruptor input:checked+.pista{background:var(--a)}.interruptor input:checked+.pista::after{transform:translateX(16px)}
+.interruptor input:focus-visible+.pista{outline:2px solid var(--a);outline-offset:2px}
+.interruptor input:checked~.no,.interruptor input:not(:checked)~.si{display:none}
+.interruptor .no{color:var(--s)}
 @media (max-width:760px){.oc-movil{display:none}td,th{padding:6px}}
 """
 
@@ -188,13 +196,14 @@ class Miniweb:
                     '<td class="oc-movil"><input type="text" name="p%d_alias" value="%s"></td>'
                     '<td><input type="text" name="p%d_traduccion" value="%s"></td>'
                     '<td class="n oc-movil">%d</td><td class="n oc-movil">%s</td>'
-                    '<td><select name="p%d_personaje">%s</select></td></tr>' % (
+                    '<td><label class="interruptor"><input type="checkbox" name="p%d_personaje"%s>'
+                    '<span class="pista"></span><span class="si">sí</span><span class="no">no</span></label></td></tr>' % (
                         clase, esc(p['nombre']),
                         ' <span class="usuario">corregido</span>' if p['origen'] == 'usuario' else '',
                         p['id'], p['id'], opciones(GENEROS, p['genero']), p['id'], esc(', '.join(p['alias'])),
                         p['id'], esc(nombre_final(p)),
                         p['menciones'], '%d%%' % round(100 * p['confianza']) if p['genero'] != 'desconocido' else '—',
-                        p['id'], opciones(SI_NO, 'no' if p['ignorar'] else 'si')))
+                        p['id'], '' if p['ignorar'] else ' checked'))
             (ignorados if p['ignorar'] else filas).append(fila)
         cabecera = ('<tr><th>Personaje</th><th>Género</th><th class="oc-movil">Alias</th>'
                     '<th>Nombre traducido</th><th class="n oc-movil">Menciones</th>'
@@ -231,7 +240,7 @@ class Miniweb:
                 nuevo = {
                     'genero': datos.get(k + '_genero', [p['genero']])[0],
                     'alias': [a.strip() for a in datos.get(k + '_alias', [''])[0].split(',') if a.strip()],
-                    'ignorar': 1 if datos.get(k + '_personaje', ['si'])[0] == 'no' else 0,
+                    'ignorar': 0 if k + '_personaje' in datos else 1,     # casilla desmarcada = no es
                 }
                 if nuevo['genero'] not in GENEROS:
                     nuevo['genero'] = p['genero']
