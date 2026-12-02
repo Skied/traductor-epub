@@ -212,6 +212,7 @@ docker compose run --rm traductor --book 123 --no-shelf
 | `TRADUCTOR_LIMITE_PAGO` | `0` | Cap on paid characters per run (0 = no cap) |
 | `TRADUCTOR_PERSONAJES` | `1` | `0` to translate without the character sheet |
 | `TRADUCTOR_FICHAS` | `<work>/personajes.db` | Character database |
+| `TRADUCTOR_CORRECCION_GENERO` | `1` | `0` to turn off the female-narrator correction (Spanish) |
 | `TRADUCTOR_SHELF` | `Libros pendientes de traducir` | Input shelf |
 | `TRADUCTOR_DONE_SHELF` | `Libros traducidos` | Output shelf |
 | `TZ` | `Europe/Madrid` | Time zone |
@@ -389,6 +390,15 @@ name is put back ("Tej estaba cansada"), or the translation set in the sheet.
   a character once and it applies to all their chapters). Names inside dialogue are not used
   as gender evidence (they are usually vocatives: `"Come here, Revea," he said`), and nicknames
   are merged with the full name when they are its beginning ("Luc" → "Luciano").
+- **Female first-person narrator with free engines (Spanish):** Edge and Google translate "I
+  was tired" as "estaba cansado". In chapters narrated by a woman (according to the sheet), a
+  rule-based correction fixes only the safe cases: an unambiguous first-person verb ("estoy",
+  "soy", "me siento", "me quedé", "yo estaba"…), up to two adverbs and a masculine adjective
+  or participle ("estoy cansado" → "estoy cansada", "me sentí tan estúpido" → "estúpida"). It
+  skips gerunds, invariable words, nouns with an article and anything other characters say in
+  dialogue (it does correct the narrator's own lines: `"Estoy cansado", dije`). It prefers to
+  miss a case rather than introduce an error. `--ver-correcciones` lists every change;
+  `TRADUCTOR_CORRECCION_GENERO=0` turns it off.
 - `--sin-personajes` (or `TRADUCTOR_PERSONAJES=0`) translates without using the sheet.
 
 ### Good to know

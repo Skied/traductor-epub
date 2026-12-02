@@ -210,6 +210,7 @@ docker compose run --rm traductor --book 123 --no-shelf
 | `TRADUCTOR_LIMITE_PAGO` | `0` | Tope de caracteres de pago por pasada (0 = sin límite) |
 | `TRADUCTOR_PERSONAJES` | `1` | `0` para traducir sin la ficha de personajes |
 | `TRADUCTOR_FICHAS` | `<trabajo>/personajes.db` | Base de datos de personajes |
+| `TRADUCTOR_CORRECCION_GENERO` | `1` | `0` para desactivar la corrección de la narradora (español) |
 | `TRADUCTOR_SHELF` | `Libros pendientes de traducir` | Estantería de entrada |
 | `TRADUCTOR_DONE_SHELF` | `Libros traducidos` | Estantería de salida |
 | `TZ` | `Europe/Madrid` | Zona horaria |
@@ -389,6 +390,15 @@ la traducción fijada en la ficha.
   dentro de los diálogos no cuentan como pista de género (suelen ser vocativos: `"Come here,
   Revea," he said`), y los apodos se unen al nombre completo cuando son su principio («Luc» →
   «Luciano»).
+- **Narradora en primera persona con motores gratuitos (español):** Edge y Google traducen «I
+  was tired» como «estaba cansado». En los capítulos narrados por una mujer (según la ficha),
+  una corrección por reglas arregla solo los casos seguros: un verbo inequívocamente de
+  primera persona («estoy», «soy», «me siento», «me quedé», «yo estaba»…), hasta dos adverbios
+  y un adjetivo o participio masculino («estoy cansado» → «estoy cansada», «me sentí tan
+  estúpido» → «estúpida»). No toca gerundios, palabras invariables, sustantivos con artículo
+  ni lo que dicen otros personajes en los diálogos (sí lo que dice la narradora: `"Estoy
+  cansado", dije`). Prefiere dejar un caso sin corregir antes que introducir un error.
+  `--ver-correcciones` lista todos los cambios; `TRADUCTOR_CORRECCION_GENERO=0` la desactiva.
 - `--sin-personajes` (o `TRADUCTOR_PERSONAJES=0`) traduce sin usar la ficha.
 
 ### Bueno saber

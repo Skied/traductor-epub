@@ -63,6 +63,7 @@ from pathlib import Path
 from lxml import etree
 
 import conversor
+import correccion
 import fichas
 import idiomas
 import motores_ia
@@ -115,6 +116,13 @@ NOMBRES = None        # sustitucion.Sustituidor del libro que se está traducien
 CONTEXTO = ''         # nota para los motores que admiten contexto (DeepL, IA)
 CONTEXTO_LIBRO = ''   # la del libro entero
 CONTEXTOS = {}        # la de cada capítulo cuando cada uno lo narra un personaje distinto
+# corrección por reglas del género de una narradora en primera persona (español)
+CORRECCION = os.environ.get('TRADUCTOR_CORRECCION_GENERO', '1').strip().lower() not in ('0', 'no', 'false', 'off')
+GENERO_LIBRO = ''     # género del narrador del libro (si es uno solo)
+GENEROS = {}          # género del narrador de cada capítulo
+NARRADORA = False     # el capítulo que se está traduciendo lo narra una mujer
+CAMBIOS = []          # correcciones hechas en el libro: [(antes, después)]
+VER_CORRECCIONES = os.environ.get('TRADUCTOR_VER_CORRECCIONES', '').strip().lower() in ('1', 'si', 'sí', 'yes', 'true')
 ESPERA_IMPORTACION = int(os.environ.get('TRADUCTOR_ESPERA_IMPORTACION', '600') or 600)
 LIMITE_PAGO = int(os.environ.get('TRADUCTOR_LIMITE_PAGO', '0') or 0)
 BATCH_ITEMS = 25          # fragmentos por petición
@@ -562,6 +570,9 @@ def translate_xhtml(data, tr, label=''):
     if not srcs:
         return data
     dsts = sustitucion.traducir(tr, srcs, NOMBRES)
+    if NARRADORA and CORRECCION and idiomas.base(DST) == 'es':
+        dsts, cambios = correccion.aplicar(srcs, dsts)
+        CAMBIOS.extend(cambios)
     if extra:
         title.text = html.unescape(dsts.pop())
     fallos = 0
@@ -674,7 +685,7 @@ def aplicar_metadatos(opf, md):
 
 
 def translate_epub(src, dst, tr, progreso=None, metadatos=None):
-    global CONTEXTO
+    global CONTEXTO, NARRADORA
     zin = zipfile.ZipFile(src)
     container = etree.fromstring(zin.read('META-INF/container.xml'))
     opf_path = container.find('.//{*}rootfile').get('full-path')
@@ -695,6 +706,7 @@ def translate_epub(src, dst, tr, progreso=None, metadatos=None):
             if mt.endswith(('xhtml+xml', 'html')):
                 hecho += 1
                 CONTEXTO = CONTEXTOS.get(info.filename, CONTEXTO_LIBRO)   # narrador del capítulo
+                NARRADORA = GENEROS.get(info.filename, GENERO_LIBRO) == 'femenino'
                 data = translate_xhtml(data, tr, label=info.filename)
                 log('  %d/%d %s' % (hecho, total, info.filename))
                 if progreso:
@@ -1114,8 +1126,10 @@ def uuid_biblioteca(library):
 def preparar_personajes(epub, clave, titulo, serie, indice):
     """Carga la ficha del libro (la crea si el libro no se ha analizado nunca) y prepara
     los nombres sustitutos y el contexto del narrador para los motores."""
-    global NOMBRES, CONTEXTO, CONTEXTO_LIBRO, CONTEXTOS
+    global NOMBRES, CONTEXTO, CONTEXTO_LIBRO, CONTEXTOS, GENERO_LIBRO, GENEROS, NARRADORA
     NOMBRES, CONTEXTO, CONTEXTO_LIBRO, CONTEXTOS = None, '', '', {}
+    GENERO_LIBRO, GENEROS, NARRADORA = '', {}, False
+    del CAMBIOS[:]
     if not PERSONAJES:
         return
     try:
@@ -1142,16 +1156,18 @@ def preparar_personajes(epub, clave, titulo, serie, indice):
         # el género que se fijó para el narrador o, si no, el de su personaje en la ficha
         genero = n['genero'] if n['genero'] != 'desconocido' else fichas.genero_de(f, n.get('nombre'))
         CONTEXTO_LIBRO = contexto_narrador(genero, n.get('nombre'))
+        GENERO_LIBRO = genero
     # varios narradores: cada capítulo con el género de su narrador
     for archivo, quien in f.get('capitulos', {}).items():
-        texto = contexto_narrador(fichas.genero_de(f, quien), quien)
+        GENEROS[archivo] = fichas.genero_de(f, quien)
+        texto = contexto_narrador(GENEROS[archivo], quien)
         if texto:
             CONTEXTOS[archivo] = texto
     CONTEXTO = CONTEXTO_LIBRO
     con = sum(1 for p in f['personajes'] if p['genero'] != 'desconocido')
     narradores = sorted(set(f.get('capitulos', {}).values()))
     log('  ficha de personajes: %d con género conocido%s%s' % (
-        con, '' if NOMBRES.activo else ' (sin nombres sustitutos para este idioma)',
+        con, '' if NOMBRES.idioma_valido else ' (sin nombres sustitutos para este idioma)',
         '; narradores por capítulo: %s' % ', '.join('%s (%s)' % (q, fichas.genero_de(f, q)) for q in narradores)
         if narradores else '; narrador %s' % n['genero'] if CONTEXTO_LIBRO else ''))
 
@@ -1171,6 +1187,15 @@ def resumen_personajes():
         log('  nombres sustitutos en %d fragmentos%s' % (
             NOMBRES.usados, '; %d se tradujeron sin ellos porque el motor los alteró' % NOMBRES.fallos
             if NOMBRES.fallos else ''))
+    if CAMBIOS:
+        if VER_CORRECCIONES:
+            log('  narradora: %d correcciones de género:' % len(CAMBIOS))
+            for a, d in CAMBIOS:
+                log('    «%s» -> «%s»' % (a, d))
+        else:
+            ejemplos = ', '.join('«%s» -> «%s»' % (a, d) for a, d in CAMBIOS[:4])
+            log('  narradora: %d correcciones de género (%s%s; --ver-correcciones las lista todas)' % (
+                len(CAMBIOS), ejemplos, '...' if len(CAMBIOS) > 4 else ''))
 
 
 def mostrar_ficha(f, lugares=()):
@@ -1248,7 +1273,7 @@ def detectar_personajes(archivo=None, library=None, book_id=None, narrador=None)
 
 
 def main():
-    global MOTORES, RESPALDO, USAR_RESPALDO, WORK, CONVERSOR, SRC, DST, PERSONAJES
+    global MOTORES, RESPALDO, USAR_RESPALDO, WORK, CONVERSOR, SRC, DST, PERSONAJES, VER_CORRECCIONES
     ap = argparse.ArgumentParser(
         description='Traduce libros (por defecto del inglés al castellano): un archivo EPUB '
                     'suelto, un libro de Calibre o la estantería de Calibre-Web.')
@@ -1274,6 +1299,8 @@ def main():
                     help='con --personajes: fija el género del narrador en primera persona')
     ap.add_argument('--sin-personajes', action='store_true',
                     help='traducir sin usar la ficha de personajes (sin nombres sustitutos)')
+    ap.add_argument('--ver-correcciones', action='store_true',
+                    help='listar todas las correcciones de género de la narradora al terminar')
     ap.add_argument('--herramientas', action='store_true',
                     help='muestra qué conversores hay instalados y qué formatos admite cada uno')
     ap.add_argument('-o', '--salida',
@@ -1337,6 +1364,8 @@ def main():
         ap.error('--narrador se usa junto con --personajes')
     if a.sin_personajes:
         PERSONAJES = False
+    if a.ver_correcciones:
+        VER_CORRECCIONES = True
     if a.motores:
         MOTORES = a.motores
     if a.respaldo:

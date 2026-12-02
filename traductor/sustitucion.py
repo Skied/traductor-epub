@@ -38,7 +38,8 @@ TRATAMIENTOS = {'mr', 'mrs', 'ms', 'miss', 'sir', 'lady', 'lord', 'dr', 'king', 
 
 class Sustituidor:
     def __init__(self, ficha, destino):
-        self.activo = idiomas.base(destino) in LATINOS
+        self.idioma_valido = idiomas.base(destino) in LATINOS
+        self.activo = self.idioma_valido
         self.fallos = 0           # fragmentos que se tuvieron que traducir sin sustituir
         self.usados = 0           # fragmentos con algún sustituto
         self.forma = {}           # forma en el texto -> (género, nombre final)
