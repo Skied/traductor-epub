@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Traductor nocturno de libros de Calibre (inglés -> castellano).
+"""Traductor de libros EPUB (por defecto inglés -> castellano; TRADUCTOR_ORIGEN y
+TRADUCTOR_DESTINO, o --de / --a, eligen otros idiomas: --idiomas los lista).
 
 Lee la estantería «Libros pendientes de traducir» de Calibre-Web, traduce el
 EPUB de cada libro y lo añade a la biblioteca como libro aparte
-«Título (ES)», con idioma español y la etiqueta «Translated». Al terminar saca
+«Título (ES)», con el idioma de destino y la etiqueta «Translated». Al terminar saca
 el original de la estantería de pendientes, lo archiva y lo pasa a
 «Libros traducidos».
 
@@ -60,6 +61,7 @@ from pathlib import Path
 from lxml import etree
 
 import conversor
+import idiomas
 
 LIBRARY = os.environ.get('TRADUCTOR_LIBRARY', '/srv/calibre/Mi Biblioteca')
 APP_DB = os.environ.get('TRADUCTOR_APP_DB', '/var/lib/calibre-web/app.db')
@@ -67,11 +69,19 @@ SHELF = os.environ.get('TRADUCTOR_SHELF', 'Libros pendientes de traducir')
 DONE_SHELF = os.environ.get('TRADUCTOR_DONE_SHELF', 'Libros traducidos')
 WORK = Path(os.environ.get('TRADUCTOR_WORK', '/var/lib/traductor'))
 TAG = 'Translated'
-SUFFIX = ' (ES)'
-SRC, DST = 'en', 'es'
-EDGE = os.environ.get('TRADUCTOR_EDGE_URL',  # se puede cambiar para probar el cambio a Google
-                      'https://edge.microsoft.com/translate/translatetext'
-                      '?isEnterpriseClient=false&from=%s&to=%s' % (SRC, DST))
+# idiomas de origen ('auto' = detectarlo) y destino; ver --idiomas
+SRC = idiomas.normalizar(os.environ.get('TRADUCTOR_ORIGEN', 'en')) or 'en'
+DST = idiomas.normalizar(os.environ.get('TRADUCTOR_DESTINO', 'es')) or 'es'
+# lo que se añade al título del libro traducido; por defecto « (ES)», « (FR)», « (PT-BR)»...
+SUFIJO = os.environ.get('TRADUCTOR_SUFIJO')
+
+
+def sufijo():
+    return SUFIJO if SUFIJO is not None else ' (%s)' % DST.upper()
+
+
+EDGE = 'https://edge.microsoft.com/translate/translatetext?isEnterpriseClient=false'
+EDGE_URL = os.environ.get('TRADUCTOR_EDGE_URL')   # URL completa, solo para pruebas
 GOOGLE = 'https://translate.googleapis.com/translate_a/single'
 
 # Motores de pago (solo se usan si están en TRADUCTOR_MOTORES y tienen clave)
@@ -115,6 +125,11 @@ def log(*a):
     print(*a, flush=True)
 
 
+def codigos(motor):
+    """(origen, destino) en el formato del motor; None si no admite el idioma."""
+    return idiomas.codigo(motor, SRC, 'origen'), idiomas.codigo(motor, DST, 'destino')
+
+
 class Stop(Exception):
     """El servicio de traducción no responde: se deja para la noche siguiente."""
 
@@ -131,7 +146,8 @@ class Translator:
 
     @staticmethod
     def key(text):
-        return hashlib.sha1(text.encode('utf-8')).hexdigest()
+        # el par de idiomas va en la clave: la misma frase en otro idioma es otra traducción
+        return hashlib.sha1(('%s>%s\0%s' % (SRC, DST, text)).encode('utf-8')).hexdigest()
 
     def save(self):
         tmp = self.cache_file.with_suffix('.tmp')
@@ -142,8 +158,10 @@ class Translator:
     # reintentos (o rechaza la clave / se queda sin cuota), el resto de la
     # ejecución usa el siguiente; la noche siguiente se vuelve a empezar por el primero.
     def _deepl(self, texts):
-        payload = {'text': texts, 'source_lang': SRC.upper(), 'target_lang': DST.upper(),
-                   'tag_handling': 'html'}
+        origen, destino = codigos('deepl')
+        payload = {'text': texts, 'target_lang': destino, 'tag_handling': 'html'}
+        if origen != idiomas.AUTO:
+            payload['source_lang'] = origen
         if DEEPL_FORMALITY:
             payload['formality'] = DEEPL_FORMALITY
         req = urllib.request.Request(DEEPL_URL, data=json.dumps(payload).encode('utf-8'),
@@ -157,7 +175,10 @@ class Translator:
         return out
 
     def _google_cloud(self, texts):
-        payload = {'q': texts, 'source': SRC, 'target': DST, 'format': 'html'}
+        origen, destino = codigos('google-cloud')
+        payload = {'q': texts, 'target': destino, 'format': 'html'}
+        if origen != idiomas.AUTO:
+            payload['source'] = origen
         req = urllib.request.Request(GOOGLE_CLOUD, data=json.dumps(payload).encode('utf-8'),
                                      headers={'Content-Type': 'application/json',
                                               'X-Goog-Api-Key': GOOGLE_CLOUD_KEY})
@@ -169,7 +190,10 @@ class Translator:
         return out
 
     def _edge(self, texts):
-        req = urllib.request.Request(EDGE, data=json.dumps(texts).encode('utf-8'),
+        origen, destino = codigos('edge')
+        url = EDGE_URL or EDGE + '&' + urllib.parse.urlencode(
+            {'to': destino} if origen == idiomas.AUTO else {'from': origen, 'to': destino})
+        req = urllib.request.Request(url, data=json.dumps(texts).encode('utf-8'),
                                      headers={'Content-Type': 'application/json'})
         with urllib.request.urlopen(req, timeout=60) as r:
             data = json.load(r)
@@ -179,9 +203,10 @@ class Translator:
         return out
 
     def _google(self, texts):
+        origen, destino = codigos('google')
         out = []
         for t in texts:          # este servicio traduce un fragmento por petición
-            q = urllib.parse.urlencode({'client': 'gtx', 'sl': SRC, 'tl': DST,
+            q = urllib.parse.urlencode({'client': 'gtx', 'sl': origen, 'tl': destino,
                                         'dt': 't', 'dj': 1, 'q': t})
             if len(q) <= 1800:
                 req = urllib.request.Request(GOOGLE + '?' + q)
@@ -201,6 +226,8 @@ class Translator:
         Espera generosa ante un 429 (límite de peticiones) para no quemar el
         resto de la noche chocando con el límite de Google."""
         delay = 10
+        if None in codigos('google'):
+            return None          # Google no admite este par de idiomas
         # con clave de Google Cloud se usa esa (más fiable); si no, la gratuita
         method = self._google_cloud if GOOGLE_CLOUD_KEY else self._google
         for intento in range(3):
@@ -325,6 +352,17 @@ def configurar_motores():
                 elegidos.append(n)
     if not elegidos:
         raise SystemExit('no hay ningún motor de traducción utilizable (revisa TRADUCTOR_MOTORES)')
+    # solo los que admiten el par de idiomas
+    for n in list(elegidos):
+        origen, destino = codigos(n)
+        falta = [c for c, v in ((SRC, origen), (DST, destino)) if v is None]
+        if falta:
+            log('aviso: %s no admite %s: se omite' % (
+                DISPONIBLES[n][0], ' ni '.join('«%s» (%s)' % (idiomas.nombre(c), c) for c in falta)))
+            elegidos.remove(n)
+    if not elegidos:
+        raise SystemExit('ningún motor admite traducir de %s (%s) a %s (%s); mira --idiomas'
+                         % (idiomas.nombre(SRC), SRC, idiomas.nombre(DST), DST))
     return tuple(DISPONIBLES[n] for n in elegidos)
 
 
@@ -504,8 +542,13 @@ def translate_xhtml(data, tr, label=''):
     for a in ('lang', '{http://www.w3.org/XML/1998/namespace}lang'):
         if root.get(a):
             root.set(a, DST)
+    # sentido de escritura (árabe, hebreo... de derecha a izquierda)
+    if idiomas.es_rtl(DST):
+        root.set('dir', 'rtl')
+    elif root.get('dir') == 'rtl':
+        root.set('dir', 'ltr')
     if fallos:
-        log('  aviso: %d fragmento(s) de %s se han dejado en inglés '
+        log('  aviso: %d fragmento(s) de %s se han dejado sin traducir '
             '(el traductor deformó algún marcador)' % (fallos, label or 'esta página'))
     return etree.tostring(tree, xml_declaration=True, encoding='utf-8')
 
@@ -618,6 +661,12 @@ def translate_epub(src, dst, tr, progreso=None, metadatos=None):
             elif info.filename == opf_path:
                 for lang in opf.iter('{http://purl.org/dc/elements/1.1/}language'):
                     lang.text = DST
+                spine = opf.find('{*}spine')
+                if spine is not None:
+                    if idiomas.es_rtl(DST):
+                        spine.set('page-progression-direction', 'rtl')
+                    elif spine.get('page-progression-direction') == 'rtl':
+                        del spine.attrib['page-progression-direction']
                 if metadatos:
                     aplicar_metadatos(opf, metadatos)
                 data = etree.tostring(opf, xml_declaration=True, encoding='utf-8')
@@ -663,7 +712,7 @@ def metadatos_traduccion(info, tr, book_id):
     if not isinstance(authors, str):      # calibredb lo da como «A & B»
         authors = ' & '.join(authors)
     pubdate = info.get('pubdate') or ''
-    md = {'title': info['title'] + SUFFIX,
+    md = {'title': info['title'] + sufijo(),
           'authors': [a.strip() for a in authors.split(' & ') if a.strip()],
           'tags': [t for t in (info.get('tags') or []) if t != TAG] + [TAG],
           'series': info.get('series') or '',
@@ -672,7 +721,7 @@ def metadatos_traduccion(info, tr, book_id):
           'pubdate': '' if pubdate.startswith('0101') else pubdate,
           'comments': '',
           'cover': info['cover'] if info.get('cover') and os.path.exists(info['cover']) else '',
-          'identifier': '%s-%d' % (DST, book_id)}
+          'identifier': '%s-%d' % (DST.lower(), book_id)}
     if info.get('comments'):
         try:
             md['comments'] = tr.translate([info['comments']])[0]
@@ -690,7 +739,7 @@ def add_translated(library, epub, md):
     fields = ['title:' + md['title'],
               'authors:' + ' & '.join(md['authors']),
               'tags:' + ','.join(md['tags']),
-              'languages:spa',
+              'languages:' + idiomas.base(DST),   # calibre lo pasa a su código (spa, fra...)
               'identifiers:%s:%s' % (ID_TIPO, md['identifier'])]
     if md['series']:
         fields += ['series:' + md['series'], 'series_index:%s' % md['series_index']]
@@ -904,8 +953,9 @@ def listar_pendientes():
         total = e.get('total') or 0
         pct = ' %d%%' % (100 * e.get('hecho', 0) // total) if total else ''
         falta = '' if Path(e['origen']).is_file() else '  [¡el original ya no está ahí!]'
-        log('  %d. %s%s (%s/%s páginas, %s)%s' % (i, e['origen'], pct, e.get('hecho', 0),
-                                                 total or '?', e.get('actualizado', '?'), falta))
+        par = '%s -> %s, ' % (e.get('de', 'en'), e.get('a', 'es'))
+        log('  %d. %s%s (%s%s/%s páginas, %s)%s' % (i, e['origen'], pct, par, e.get('hecho', 0),
+                                                   total or '?', e.get('actualizado', '?'), falta))
         log('     -> %s' % e.get('salida'))
     return 0
 
@@ -938,12 +988,13 @@ def translate_file(path, output, reiniciar=False):
     if not src.is_file():
         log('no existe el archivo: %s' % src)
         return 2
-    dst = (Path(output) if output else src.with_name(src.stem + SUFFIX + '.epub')).resolve()
+    dst = (Path(output) if output else src.with_name(src.stem + sufijo() + '.epub')).resolve()
     if dst == src:
         log('el archivo de salida no puede ser el mismo que el de entrada')
         return 2
     digest = hashlib.sha1(src.read_bytes()).hexdigest()[:16]
-    work = WORK / ('archivo-' + digest)
+    # una carpeta por libro e idioma de destino: el mismo libro se puede traducir a varios
+    work = WORK / ('archivo-%s-%s' % (digest, DST.lower()))
     if reiniciar and work.exists():
         log('se descarta lo traducido antes y se empieza de cero')
         shutil.rmtree(work, ignore_errors=True)
@@ -953,7 +1004,7 @@ def translate_file(path, output, reiniciar=False):
     if previo and tr.cache:
         log('continuando la traducción anterior (%s/%s páginas, %d fragmentos ya traducidos)'
             % (previo.get('hecho', 0), previo.get('total') or '?', len(tr.cache)))
-    estado = {'origen': str(src), 'salida': str(dst),
+    estado = {'origen': str(src), 'salida': str(dst), 'de': SRC, 'a': DST,
               'hecho': (previo or {}).get('hecho', 0), 'total': (previo or {}).get('total'),
               'inicio': (previo or {}).get('inicio') or datetime.datetime.now().isoformat(timespec='seconds')}
     _guardar_estado(work, estado)
@@ -963,7 +1014,7 @@ def translate_file(path, output, reiniciar=False):
         estado['hecho'] = max(hecho, estado.get('hecho') or 0)
         _guardar_estado(work, estado)
 
-    log('traduciendo «%s» -> «%s»' % (src, dst))
+    log('traduciendo «%s» -> «%s» (%s -> %s)' % (src, dst, idiomas.nombre(SRC), idiomas.nombre(DST)))
     try:
         with tempfile.TemporaryDirectory(dir=WORK) as tmp:
             epub = str(src)
@@ -991,10 +1042,18 @@ def translate_file(path, output, reiniciar=False):
 
 
 def main():
-    global MOTORES, RESPALDO, USAR_RESPALDO, WORK, CONVERSOR
+    global MOTORES, RESPALDO, USAR_RESPALDO, WORK, CONVERSOR, SRC, DST
     ap = argparse.ArgumentParser(
-        description='Traduce libros del inglés al castellano: un archivo EPUB suelto, '
-                    'un libro de Calibre o la estantería de Calibre-Web.')
+        description='Traduce libros (por defecto del inglés al castellano): un archivo EPUB '
+                    'suelto, un libro de Calibre o la estantería de Calibre-Web.')
+    ap.add_argument('--de', metavar='IDIOMA',
+                    help='idioma original (código como en, fr, de... o auto para detectarlo; '
+                         'por defecto TRADUCTOR_ORIGEN o en)')
+    ap.add_argument('--a', metavar='IDIOMA', dest='destino',
+                    help='idioma al que traducir (es, fr, pt-BR, zh-CN...; por defecto '
+                         'TRADUCTOR_DESTINO o es)')
+    ap.add_argument('--idiomas', action='store_true',
+                    help='lista los idiomas y qué motores admiten cada uno')
     ap.add_argument('archivo', nargs='?',
                     help='libro a traducir (EPUB, o AZW3, MOBI, DOCX, ODT, FB2, RTF, HTML, TXT... '
                          'que se pasan antes a EPUB). Solo lee este archivo y crea el traducido: '
@@ -1005,7 +1064,8 @@ def main():
     ap.add_argument('--herramientas', action='store_true',
                     help='muestra qué conversores hay instalados y qué formatos admite cada uno')
     ap.add_argument('-o', '--salida',
-                    help='archivo de salida (por defecto «nombre (ES).epub» junto al original)')
+                    help='archivo de salida (por defecto «nombre (ES).epub» junto al original, '
+                         'con el código del idioma de destino)')
     ap.add_argument('--motores',
                     help='motores en orden, p. ej. deepl,google-cloud (sustituye a TRADUCTOR_MOTORES)')
     ap.add_argument('--respaldo',
@@ -1035,6 +1095,17 @@ def main():
         for n in ('calibre', 'pandoc', 'mobi'):
             log('%-8s %-15s %s' % (n, 'instalado' if hay[n] else 'no instalado', formatos[n]))
         return 0
+    if a.idiomas:
+        log('%-11s %-32s %-10s %-10s %s' % ('código', 'idioma', 'Edge', 'Google', 'DeepL'))
+        for code, nom, edge, google, deepl in idiomas.tabla():
+            log('%-11s %-32s %-10s %-10s %s' % (code, nom[:32], edge or '-', google or '-', deepl or '-'))
+        log('\n(google-cloud admite los mismos que google; DeepL solo los que traduce con '
+            'formato HTML. Lista generada el %s)' % idiomas.DATOS.get('generado', '?'))
+        return 0
+    if a.de:
+        SRC = idiomas.normalizar(a.de)
+    if a.destino:
+        DST = idiomas.normalizar(a.destino)
     if a.conversor:
         CONVERSOR = a.conversor
     sueltos = a.archivo or a.continuar is not None or a.pendientes
@@ -1066,6 +1137,22 @@ def main():
         return 2
     if a.pendientes:
         return listar_pendientes()
+    if a.continuar is not None and not (a.de or a.destino):
+        # se retoma con los mismos idiomas con los que se empezó
+        lista = pendientes()
+        if 1 <= a.continuar <= len(lista):
+            SRC = lista[a.continuar - 1].get('de', SRC)
+            DST = lista[a.continuar - 1].get('a', DST)
+    if DST == idiomas.AUTO or not idiomas.conocido(DST):
+        log('idioma de destino desconocido: «%s» (mira --idiomas)' % DST)
+        return 2
+    if not idiomas.conocido(SRC):
+        log('idioma de origen desconocido: «%s» (mira --idiomas, o usa auto)' % SRC)
+        return 2
+    if SRC.lower() == DST.lower():
+        log('el idioma de origen y el de destino son el mismo (%s)' % DST)
+        return 2
+    log('idiomas: %s (%s) -> %s (%s)' % (idiomas.nombre(SRC), SRC, idiomas.nombre(DST), DST))
     Translator.ENGINES = configurar_motores()
     log('motores: %s%s%s' % (' -> '.join(e[0] for e in Translator.ENGINES),
                              '' if USAR_RESPALDO else ' (sin respaldo gratuito)',

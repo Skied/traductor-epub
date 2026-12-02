@@ -210,7 +210,7 @@ class Continuar(unittest.TestCase):
         t.Translator.ENGINES = t.configurar_motores()
         libro = tmp / 'libro.epub'
         epub_prueba(libro, ['One'])
-        work = t.WORK / ('archivo-' + __import__('hashlib').sha1(libro.read_bytes()).hexdigest()[:16])
+        work = t.WORK / ('archivo-%s-es' % __import__('hashlib').sha1(libro.read_bytes()).hexdigest()[:16])
         work.mkdir()
         (work / 'cache.json').write_text(json.dumps({t.Translator.key('One'): 'VIEJO'}))
         enviados = []

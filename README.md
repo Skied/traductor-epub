@@ -1,6 +1,7 @@
 # Traductor de EPUB (por comandos o con Calibre-Web)
 
-Traduce libros EPUB del inglés al castellano. Se puede usar de dos formas:
+Traduce libros EPUB entre **más de 150 idiomas** (por defecto, del inglés al castellano;
+ver [Idiomas](#idiomas)). Se puede usar de dos formas:
 
 - **Por comandos**, para traducir un libro suelto (EPUB, AZW3, MOBI, DOCX…):
   `python3 traductor/traducir.py libro.epub`
@@ -13,14 +14,15 @@ Con Calibre-Web:
 - Por defecto usa el traductor gratuito de Microsoft Edge y, si falla, el de Google, sin
   claves. Opcionalmente puede usar **DeepL** o **Google Cloud Translation** (de pago), con
   los gratuitos como respaldo.
-- Añade la traducción a la biblioteca como un libro aparte, **«Título (ES)»**, con idioma
-  español, la etiqueta `Translated` y los mismos autores, serie, editorial y etiquetas que el
+- Añade la traducción a la biblioteca como un libro aparte, **«Título (ES)»** (o «(FR)»,
+  «(PT-BR)»… según el idioma de destino), con ese idioma, la etiqueta `Translated` y los
+  mismos autores, serie, editorial y etiquetas que el
   original (la sinopsis, traducida). Esos metadatos van también dentro del propio EPUB.
 - Al terminar, saca el original de la estantería de pendientes, lo archiva y lo pasa a
   **«Libros traducidos»**.
 - Guarda lo traducido en caché: si se corta (fin de la ventana nocturna, error de red),
   la pasada siguiente continúa donde lo dejó.
-- Antes de traducir, añade un EPUB a los libros en español que solo tienen AZW3, MOBI, RTF…
+- Antes de traducir, añade un EPUB a los libros en el idioma de destino que solo tienen AZW3, MOBI, RTF…
   (los que no se pueden convertir reciben la etiqueta «Sin EPUB»).
 
 ## Puesta en marcha con Docker
@@ -69,9 +71,34 @@ Cómo funciona:
   antes de mover el original a «Libros traducidos». Si tarda más, el libro se queda en
   pendientes y en la pasada siguiente se comprueba de nuevo, **sin traducirlo ni enviarlo
   otra vez**.
-- Lleva un identificador `traductor:es-<id del original>` para reconocerlo aunque CWA le
+- Lleva un identificador `traductor:<idioma>-<id del original>` (p. ej. `es-42`) para reconocerlo aunque CWA le
   cambie el título al buscar metadatos, así que nunca se duplica.
 - CWA guarda una copia de todo lo que importa en `config/processed_books`.
+
+## Idiomas
+
+`TRADUCTOR_ORIGEN` y `TRADUCTOR_DESTINO` (o `--de` y `--a` por comandos) eligen los idiomas.
+Admite los mismos que ofrecen los motores en el plugin Ebook Translator de Calibre:
+**156 en Edge, 194 en Google y 125 en DeepL**.
+
+```bash
+python3 traductor/traducir.py --idiomas              # lista completa y qué motor admite cada uno
+python3 traductor/traducir.py libro.epub --a fr      # inglés -> francés
+python3 traductor/traducir.py libro.epub --a pt-BR   # portugués de Brasil (pt-PT: de Portugal)
+python3 traductor/traducir.py livre.epub --de auto   # detectar el idioma original
+```
+
+- Los códigos se escriben como en Google o BCP 47: `es`, `ca`, `eu`, `gl`, `fr`, `de`, `it`,
+  `pt-BR`, `pt-PT`, `zh-CN` (chino simplificado), `zh-TW` (tradicional), `ja`, `ar`, `he`…
+  Cada motor recibe el código en su propio formato (Edge `zh-Hans`, Google `iw` para el
+  hebreo, DeepL `PT-BR`…).
+- Si un motor de la lista no admite el idioma, se omite con un aviso y se usa el siguiente.
+- `auto` (solo como origen) deja que el motor detecte el idioma del libro.
+- El título lleva el código de destino (« (FR)», « (PT-BR)»…); `TRADUCTOR_SUFIJO` lo cambia.
+- Para árabe, hebreo, persa, urdu… el EPUB se marca como escrito de derecha a izquierda.
+- Un mismo libro se puede traducir a varios idiomas: cada traducción tiene su propia caché.
+- La lista de idiomas (`traductor/idiomas.json`) se genera desde las fuentes oficiales de
+  Microsoft, Google y DeepL con `python3 herramientas/actualizar_idiomas.py`.
 
 ## Motores de traducción
 
@@ -128,7 +155,10 @@ docker compose run --rm traductor --book 123 --no-shelf
 |---|---|---|
 | `TRADUCTOR_HORA` | `22:00` | Hora de la pasada diaria |
 | `TRADUCTOR_DURACION_MAX` | `5h30m` | Tiempo máximo por pasada |
-| `TRADUCTOR_CONVERTIR` | `1` | `0` para no añadir EPUB a los libros en español |
+| `TRADUCTOR_ORIGEN` | `en` | Idioma original (o `auto`) |
+| `TRADUCTOR_DESTINO` | `es` | Idioma al que traducir |
+| `TRADUCTOR_SUFIJO` | ` (ES)` | Lo que se añade al título (por defecto, el código de destino) |
+| `TRADUCTOR_CONVERTIR` | `1` | `0` para no añadir EPUB a los libros en el idioma de destino |
 | `TRADUCTOR_IMPORTACION` | — | Carpeta de importación (la pone `docker-compose.cwa.yml`) |
 | `TRADUCTOR_ESPERA_IMPORTACION` | `600` | Segundos de espera a que se importe |
 | `TRADUCTOR_MOTORES` | `edge,google` | Motores principales y orden (ver arriba) |
@@ -179,7 +209,8 @@ python3 traductor/traducir.py "Mi libro.epub"
 
 En Windows, `py traductor\traducir.py "Mi libro.epub"`.
 
-Crea **`Mi libro (ES).epub`** junto al original. Más opciones:
+Crea **`Mi libro (ES).epub`** junto al original. Con `--a fr` crea `Mi libro (FR).epub`, y
+así con cualquier [idioma](#idiomas). Más opciones:
 
 ```bash
 # elegir el nombre del archivo traducido
@@ -257,7 +288,7 @@ python3 traductor/traducir.py "Mi libro.docx" --conversor pandoc
 ### Bueno saber
 
 - Una novela tarda entre **20 minutos y un par de horas**, según el motor y su longitud.
-- Si el traductor deforma algún fragmento, se deja en inglés y se avisa en pantalla.
+- Si el traductor deforma algún fragmento, se deja en el idioma original y se avisa en pantalla.
 
 
 ## Pruebas
