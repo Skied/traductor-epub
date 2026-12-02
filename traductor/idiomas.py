@@ -28,6 +28,8 @@ EQUIVALENTES = {
 RTL = {'ar', 'he', 'iw', 'fa', 'prs', 'ur', 'ps', 'yi', 'dv', 'ckb', 'ug', 'sd', 'syr'}
 
 MOTORES = ('edge', 'google', 'google-cloud', 'deepl')
+# los modelos de IA traducen entre cualquier par de idiomas: reciben el código tal cual
+IA = ('claude', 'openai')
 
 
 def _lista(motor, rol):
@@ -60,6 +62,8 @@ def codigo(motor, code, rol='destino'):
     code = normalizar(code)
     if rol == 'origen' and code == AUTO:
         return AUTO
+    if motor in IA:
+        return code if code and code != AUTO and conocido(code) else None
     disponibles = _lista(motor, rol)
     bajo = code.lower()
     for c in [bajo] + EQUIVALENTES.get(bajo, []) + [base(code)]:

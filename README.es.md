@@ -14,8 +14,8 @@ ver [Idiomas](#idiomas)). Se puede usar de dos formas:
 Con Calibre-Web:
 
 - Por defecto usa el traductor gratuito de Microsoft Edge y, si falla, el de Google, sin
-  claves. Opcionalmente puede usar **DeepL** o **Google Cloud Translation** (de pago), con
-  los gratuitos como respaldo.
+  claves. Opcionalmente puede usar **DeepL**, **Google Cloud Translation** o los modelos de
+  IA **Claude** y **ChatGPT** (de pago), con los gratuitos como respaldo.
 - Añade la traducción a la biblioteca como un libro aparte, **«Título (ES)»** (o «(FR)»,
   «(PT-BR)»… según el idioma de destino), con ese idioma, la etiqueta `Translated` y los
   mismos autores, serie, editorial y etiquetas que el original (la sinopsis, traducida).
@@ -119,6 +119,8 @@ sigue con el siguiente; en la pasada siguiente se vuelve a empezar por el primer
 |---|---|---|
 | `deepl` | De pago (o plan gratuito de 500 000 caracteres/mes) | `DEEPL_API_KEY` |
 | `google-cloud` | De pago | `GOOGLE_API_KEY` con *Cloud Translation API* activada |
+| `claude` | De pago, modelo de IA ([ver abajo](#motores-de-ia-claude-y-chatgpt)) | `ANTHROPIC_API_KEY` |
+| `openai` (o `chatgpt`) | De pago, modelo de IA ([ver abajo](#motores-de-ia-claude-y-chatgpt)) | `OPENAI_API_KEY` |
 | `edge` | Gratuito, no oficial | — |
 | `google` | Gratuito, no oficial | — |
 
@@ -140,6 +142,40 @@ Ejemplos:
   400 000 y 1 000 000 de caracteres.
 - Un motor de pago sin clave se omite con un aviso en el registro.
 - Lo ya traducido se guarda en caché, así que un libro cortado a medias no se vuelve a pagar.
+
+### Motores de IA (Claude y ChatGPT)
+
+Los modelos de IA suelen dar traducciones más naturales y literarias que los motores
+clásicos, y traducen entre cualquier par de los [idiomas](#idiomas) admitidos. Son más lentos
+y más caros.
+
+```bash
+TRADUCTOR_MOTORES=claude                  # Claude y, de respaldo, Edge -> Google
+TRADUCTOR_MOTORES=openai,deepl            # ChatGPT, luego DeepL, luego los gratuitos
+```
+
+| Variable | Por defecto | Descripción |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | — | Clave de Claude ([console.anthropic.com](https://console.anthropic.com)) |
+| `CLAUDE_MODEL` | `claude-opus-5-5` | Modelo de Claude (p. ej. `claude-sonnet-5-5`, `claude-haiku-5-5`) |
+| `CLAUDE_EFFORT` | `medium` | Esfuerzo de razonamiento: `low`, `medium`, `high`… |
+| `OPENAI_API_KEY` | — | Clave de OpenAI |
+| `OPENAI_MODEL` | `gpt-6.2-astra` | Modelo de OpenAI |
+
+- Cada lote de hasta 25 fragmentos va en una petición, y la respuesta se pide con un
+  esquema JSON fijo: siempre llega una traducción por fragmento y en orden. Si el modelo
+  devuelve un número distinto, se repite el lote.
+- Al modelo se le pide conservar intactas las etiquetas HTML, las entidades y los
+  marcadores del traductor, y mantener nombres y tono coherentes.
+- Con Claude Opus 5.5, Sonnet 5.5 o Fable, si el modelo rechaza un fragmento por sus filtros
+  de seguridad, la API lo repite sola con otro modelo (`fallbacks`). Si aun así se niega, o
+  fallan la clave o la cuota, la pasada sigue con el siguiente motor.
+- **Coste:** cobran por token (unos 3–4 caracteres). Como orientación, una novela
+  (~1 000 000 de caracteres) con `claude-opus-5-5` puede costar unos **8–12 $**; con
+  `claude-haiku-5-5`, bastante menos de 1 $. Revisa los precios de cada proveedor y usa
+  `TRADUCTOR_LIMITE_PAGO` para poner un tope.
+- Usan los SDK oficiales: vienen en la imagen Docker; por comandos, instálalos con
+  `pip install anthropic openai` (o `-r requirements.txt`).
 
 ## Uso manual
 
@@ -169,6 +205,8 @@ docker compose run --rm traductor --book 123 --no-shelf
 | `DEEPL_API_KEY` | — | Clave de DeepL |
 | `DEEPL_FORMALITY` | — | Tratamiento en DeepL |
 | `GOOGLE_API_KEY` | — | Clave de Google Cloud Translation |
+| `ANTHROPIC_API_KEY`, `CLAUDE_MODEL`, `CLAUDE_EFFORT` | — | Claude ([motores de IA](#motores-de-ia-claude-y-chatgpt)) |
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | — | ChatGPT ([motores de IA](#motores-de-ia-claude-y-chatgpt)) |
 | `TRADUCTOR_LIMITE_PAGO` | `0` | Tope de caracteres de pago por pasada (0 = sin límite) |
 | `TRADUCTOR_SHELF` | `Libros pendientes de traducir` | Estantería de entrada |
 | `TRADUCTOR_DONE_SHELF` | `Libros traducidos` | Estantería de salida |
@@ -307,7 +345,8 @@ Simulan las respuestas de los servicios: no se conectan a ninguno ni gastan cuot
   `calibredb` sobre la biblioteca.
 - Los traductores de Edge y Google son servicios gratuitos no oficiales: pueden cambiar o
   limitar peticiones en cualquier momento.
-- Las claves de DeepL y Google van en `.env`, que está en `.gitignore`: no lo subas nunca.
+- Las claves (DeepL, Google, Anthropic, OpenAI) van en `.env`, que está en `.gitignore`: no
+  lo subas nunca.
 - Los motores de pago facturan por carácter enviado; revisa sus precios y usa
   `TRADUCTOR_LIMITE_PAGO` si quieres un tope.
 

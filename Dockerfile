@@ -4,8 +4,15 @@ FROM debian:trixie-slim
 # tzdata para que la hora programada sea la local (variable TZ).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-        calibre python3 python3-lxml tzdata ca-certificates coreutils \
+        calibre python3 python3-lxml python3-venv tzdata ca-certificates coreutils \
  && rm -rf /var/lib/apt/lists/*
+
+# SDK oficiales de los motores de IA (Claude y ChatGPT); solo se usan si hay clave.
+# Van en un entorno virtual (que también ve python3-lxml del sistema) para no
+# chocar con los paquetes de Debian.
+RUN python3 -m venv --system-site-packages /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir anthropic openai
+ENV PATH=/opt/venv/bin:$PATH
 
 # calibre funciona sin pantalla
 ENV QT_QPA_PLATFORM=offscreen \

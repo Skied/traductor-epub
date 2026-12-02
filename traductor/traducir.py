@@ -19,6 +19,8 @@ Motores de traducción (TRADUCTOR_MOTORES, en orden de preferencia; si uno
 falla o se queda sin cuota se pasa al siguiente):
   deepl          DeepL API, de pago o plan gratuito (DEEPL_API_KEY)
   google-cloud   Google Cloud Translation, de pago (GOOGLE_API_KEY)
+  claude         Claude, modelo de IA de Anthropic, de pago (ANTHROPIC_API_KEY)
+  openai         ChatGPT, modelo de IA de OpenAI, de pago (OPENAI_API_KEY; alias chatgpt)
   edge           traductor gratuito de Microsoft Edge (el del plugin Ebook Translator)
   google         traductor gratuito de Google
 Por defecto: edge,google. Detrás se añaden los gratuitos de TRADUCTOR_RESPALDO
@@ -62,6 +64,7 @@ from lxml import etree
 
 import conversor
 import idiomas
+import motores_ia
 
 LIBRARY = os.environ.get('TRADUCTOR_LIBRARY', '/srv/calibre/Mi Biblioteca')
 APP_DB = os.environ.get('TRADUCTOR_APP_DB', '/var/lib/calibre-web/app.db')
@@ -189,6 +192,16 @@ class Translator:
             raise ValueError('respuesta incompleta')
         return out
 
+    def _claude(self, texts):
+        origen, destino = codigos('claude')
+        return motores_ia.claude(texts, '%s (%s)' % (origen, idiomas.nombre(origen)),
+                                 '%s (%s)' % (destino, idiomas.nombre(destino)))
+
+    def _openai(self, texts):
+        origen, destino = codigos('openai')
+        return motores_ia.openai(texts, '%s (%s)' % (origen, idiomas.nombre(origen)),
+                                 '%s (%s)' % (destino, idiomas.nombre(destino)))
+
     def _edge(self, texts):
         origen, destino = codigos('edge')
         url = EDGE_URL or EDGE + '&' + urllib.parse.urlencode(
@@ -273,6 +286,13 @@ class Translator:
                     if paid:
                         Translator.pagado += size
                     return out
+                except motores_ia.Rechazo as e:
+                    log('  aviso: %s; se pasa al siguiente motor' % e)
+                    break
+                except motores_ia.Temporal as e:
+                    log('  aviso: fallo de %s (%s), reintento en %d s' % (name, e, delay))
+                    time.sleep(delay)
+                    delay = min(delay * 3, 300)
                 except urllib.error.HTTPError as e:
                     if e.code in self.RECHAZOS:
                         log('  aviso: %s rechaza la petición (%d, %s)' % (name, e.code, self.RECHAZOS[e.code]))
@@ -320,13 +340,17 @@ DISPONIBLES = {
     # clave: (nombre, método, intentos, de pago)
     'deepl': ('DeepL', '_deepl', 4, True),
     'google-cloud': ('Google Cloud', '_google_cloud', 4, True),
+    'claude': ('Claude', '_claude', 3, True),
+    'openai': ('ChatGPT', '_openai', 3, True),
     'edge': ('Edge', '_edge', 4, False),
     'google': ('Google', '_google', 6, False),
 }
+ALIAS_MOTORES = {'chatgpt': 'openai', 'gpt': 'openai', 'anthropic': 'claude'}
 
 
 def _lista(texto):
-    return [m.strip().lower() for m in (texto or '').split(',') if m.strip()]
+    return [ALIAS_MOTORES.get(m.strip().lower(), m.strip().lower())
+            for m in (texto or '').split(',') if m.strip()]
 
 
 def configurar_motores():
@@ -337,6 +361,12 @@ def configurar_motores():
     for n in _lista(MOTORES):
         if n not in DISPONIBLES:
             log('aviso: motor desconocido «%s» (válidos: %s)' % (n, ', '.join(DISPONIBLES)))
+        elif n in idiomas.IA:
+            ok, motivo = motores_ia.disponible(n)
+            if not ok:
+                log('aviso: %s está en TRADUCTOR_MOTORES pero %s: se omite' % (DISPONIBLES[n][0], motivo))
+            elif n not in elegidos:
+                elegidos.append(n)
         elif DISPONIBLES[n][3] and not claves[n]:
             log('aviso: %s está en TRADUCTOR_MOTORES pero no tiene clave: se omite' % DISPONIBLES[n][0])
         elif n not in elegidos:
@@ -1154,7 +1184,9 @@ def main():
         return 2
     log('idiomas: %s (%s) -> %s (%s)' % (idiomas.nombre(SRC), SRC, idiomas.nombre(DST), DST))
     Translator.ENGINES = configurar_motores()
-    log('motores: %s%s%s' % (' -> '.join(e[0] for e in Translator.ENGINES),
+    modelos = {'Claude': motores_ia.CLAUDE_MODEL, 'ChatGPT': motores_ia.OPENAI_MODEL}
+    log('motores: %s%s%s' % (' -> '.join('%s (%s)' % (e[0], modelos[e[0]]) if e[0] in modelos else e[0]
+                                         for e in Translator.ENGINES),
                              '' if USAR_RESPALDO else ' (sin respaldo gratuito)',
                              ' (límite de pago: %d caracteres)' % LIMITE_PAGO if LIMITE_PAGO else ''))
     if a.continuar is not None:
