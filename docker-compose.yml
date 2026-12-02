@@ -1,0 +1,21 @@
+services:
+  traductor:
+    build: .
+    image: traductor-epub:latest
+    container_name: traductor-epub
+    restart: unless-stopped
+    # mismo usuario que es dueño de la biblioteca y de app.db
+    user: "${PUID:-1000}:${PGID:-1000}"
+    env_file: .env
+    environment:
+      TZ: ${TZ:-Europe/Madrid}
+    volumes:
+      # biblioteca de Calibre (la carpeta que contiene metadata.db)
+      - ${BIBLIOTECA}:/biblioteca
+      # carpeta de configuración de Calibre-Web (la que contiene app.db)
+      - ${CALIBRE_WEB_CONFIG}:/calibre-web
+      # caché de traducciones para poder continuar al día siguiente
+      - datos:/datos
+
+volumes:
+  datos:

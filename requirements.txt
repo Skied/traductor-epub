@@ -1,0 +1,3 @@
+lxml>=4.9
+# opcional: para convertir libros Kindle (AZW3, MOBI) sin tener Calibre
+mobi>=0.3
