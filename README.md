@@ -382,6 +382,13 @@ name is put back ("Tej estaba cansada"), or the translation set in the sheet.
 - The **first-person narrator** ("I was tired") can't be solved this way: if its gender is set
   in the sheet, it is sent as context to DeepL (`context`, which is not billed) and to the AI
   engines. Edge and Google don't accept context.
+- **Several first-person narrators** (one per chapter, as in many romance novels): if chapter
+  titles are a character's name ("Revea", "Chapter 3 - Kaiden", "Epilogue: Revea") and the
+  chapter is in first person, that character narrates it. Each chapter is then translated with
+  its own narrator's gender as context, taken from that character's entry in the sheet (correct
+  a character once and it applies to all their chapters). Names inside dialogue are not used
+  as gender evidence (they are usually vocatives: `"Come here, Revea," he said`), and nicknames
+  are merged with the full name when they are its beginning ("Luc" → "Luciano").
 - `--sin-personajes` (or `TRADUCTOR_PERSONAJES=0`) translates without using the sheet.
 
 ### Good to know

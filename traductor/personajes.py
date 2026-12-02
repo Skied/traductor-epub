@@ -94,6 +94,12 @@ def _local(tag):
 
 def parrafos_epub(ruta):
     """Párrafos de texto del libro, en orden de lectura."""
+    for _, parrafos in documentos_epub(ruta):
+        yield from parrafos
+
+
+def documentos_epub(ruta):
+    """[(ruta del documento dentro del EPUB, [párrafos])] en orden de lectura."""
     z = zipfile.ZipFile(ruta)
     cont = etree.fromstring(z.read('META-INF/container.xml'))
     opf_path = cont.find('.//{*}rootfile').get('full-path')
@@ -110,11 +116,46 @@ def parrafos_epub(ruta):
         raiz = etree.fromstring(z.read(ruta_doc), parser)
         if raiz is None:
             continue
+        parrafos = []
         for el in raiz.iter():
             if _local(el.tag) in BLOQUES and not any(_local(h.tag) in BLOQUES for h in el):
                 texto = ' '.join(''.join(el.itertext()).split())
                 if texto:
-                    yield texto
+                    parrafos.append(texto)
+        yield ruta_doc, parrafos
+
+
+RE_CABECERA = re.compile(r'^(?:(?:chapter|ch|part|book|prologue|epilogue|interlude|section)\b'
+                         r'[\s\d.:–—\-]*(?:[ivxlc]+\b)?[\s.:–—\-]*)+', re.I)
+
+
+def _primera_persona(parrafos):
+    yo = otros = 0
+    for p in parrafos:
+        toks = [t.lower() for t in RE_TOKEN.findall(RE_DIALOGO.sub(' ', p.replace('’', "'")))]
+        yo += sum(1 for t in toks if t in ('i', "i'm", "i'd", "i'll", "i've"))
+        otros += sum(1 for t in toks if t in ('he', 'she'))
+    return yo >= 5 and yo > 0.5 * otros
+
+
+def narradores_por_capitulo(documentos, personajes):
+    """{documento: personaje} para los capítulos en primera persona cuyo título es un
+    personaje («Revea», «Chapter 3 - Kaiden», «Epilogue: Revea»)."""
+    nombres = {}
+    for p in personajes:
+        for forma in [p['nombre']] + p['alias']:
+            nombres.setdefault(forma.lower(), p['nombre'])
+    out = {}
+    for doc, parrafos in documentos:
+        for linea in parrafos[:2]:
+            if len(linea) > 40:
+                continue
+            titulo = RE_CABECERA.sub('', linea.replace('’', "'")).strip(' .:–—-').lower()
+            if titulo in nombres and _primera_persona(parrafos):
+                out[doc] = nombres[titulo]
+                break
+    # con un solo capítulo así puede ser casualidad (un capítulo titulado con un nombre)
+    return out if len(out) >= 2 else {}
 
 
 def metadatos_epub(ruta):
@@ -141,6 +182,44 @@ RE_ABREVIATURA = re.compile(r'\b(Mr|Mrs|Ms|Mx|Dr|St|Jr|Sr|Prof|Capt|Lt|Col|Gen|S
 def _frases(parrafo):
     # «Mr. Darcy» no es fin de frase
     return [f for f in RE_FRASES.split(RE_ABREVIATURA.sub(r'\1', parrafo)) if f.strip()]
+
+
+def _frases_con_posicion(parrafo):
+    """[(posición en el párrafo, frase)] (el párrafo ya sin puntos de abreviatura)."""
+    out, inicio = [], 0
+    for m in RE_FRASES.finditer(parrafo):
+        if parrafo[inicio:m.start()].strip():
+            out.append((inicio, parrafo[inicio:m.start()]))
+        inicio = m.end()
+    if parrafo[inicio:].strip():
+        out.append((inicio, parrafo[inicio:]))
+    return out
+
+
+def _tramos_dialogo(parrafo):
+    """Posiciones (inicio, fin) de los diálogos del párrafo. Una comilla que se abre y no
+    se cierra en el párrafo cuenta como diálogo hasta el final (diálogos de varias frases)."""
+    tramos, abierto = [], None
+    for i, ch in enumerate(parrafo):
+        if ch in '“«' or (ch == '"' and abierto is None):
+            if abierto is None:
+                abierto = i
+        elif ch in '”»' or ch == '"':
+            if abierto is not None:
+                tramos.append((abierto, i + 1))
+                abierto = None
+    if abierto is not None:
+        tramos.append((abierto, len(parrafo)))
+    return tramos
+
+
+def _en(tramos, pos):
+    return any(a <= pos < b for a, b in tramos)
+
+
+def _narracion(texto, desde, tramos):
+    """El texto con los trozos de diálogo en blanco (para buscar pronombres de la narración)."""
+    return ''.join(' ' if _en(tramos, desde + i) else ch for i, ch in enumerate(texto))
 
 
 def _inicio_frase(frase, pos):
@@ -174,8 +253,10 @@ def analizar(parrafos, minimo=3):
         palabras += len(toks)
         yo_narracion += sum(1 for t in toks if t in ('i', "i'm", "i'd", "i'll", "i've"))
         terceras += sum(1 for t in toks if t in ('he', 'she'))
-        frases = _frases(parrafo)
-        for i, frase in enumerate(frases):
+        parrafo = RE_ABREVIATURA.sub(r'\1', parrafo)
+        tramos = _tramos_dialogo(parrafo)
+        frases = _frases_con_posicion(parrafo)
+        for i, (desde, frase) in enumerate(frases):
             encontrados = []
             for m in RE_NOMBRE.finditer(frase):
                 trat, nombre = _separar_tratamiento(m.group(1))
@@ -200,13 +281,16 @@ def analizar(parrafos, minimo=3):
                 tras_prep = bool(antes) and antes[-1].lower() in PREP_LUGAR
                 if tras_prep:
                     lugar[nombre] += 1
-                encontrados.append((m.end(), nombre, tras_prep))
+                # un nombre dentro de un diálogo suele ser un vocativo («Come here, Revea,"
+                # he said»): el pronombre que sigue es de quien habla, no del nombrado
+                sin_pistas = tras_prep or _en(tramos, desde + m.start())
+                encontrados.append((m.end(), nombre, sin_pistas))
             # pronombres tras cada nombre, hasta el siguiente nombre de la frase
-            for j, (fin, nombre, tras_prep) in enumerate(encontrados):
-                if tras_prep:
-                    continue      # «On Barrayar, she...»: el pronombre no es del lugar
+            for j, (fin, nombre, sin_pistas) in enumerate(encontrados):
+                if sin_pistas:
+                    continue      # «On Barrayar, she...» o un nombre dentro de un diálogo
                 hasta = encontrados[j + 1][0] if j + 1 < len(encontrados) else len(frase)
-                tramo = RE_DIALOGO.sub(' ', frase[fin:hasta])
+                tramo = _narracion(frase[fin:hasta], desde + fin, tramos)
                 for t in RE_TOKEN.findall(tramo):
                     t = t.lower()
                     if t in PRON_M:
@@ -217,7 +301,8 @@ def analizar(parrafos, minimo=3):
                         break
             # «Elena entró. She sat down.» -> la frase siguiente empieza por pronombre
             if len({n for _, n, _ in encontrados}) == 1 and not encontrados[0][2] and i + 1 < len(frases):
-                sig = RE_TOKEN.findall(RE_DIALOGO.sub(' ', frases[i + 1]))
+                sig_desde, sig_frase = frases[i + 1]
+                sig = RE_TOKEN.findall(_narracion(sig_frase, sig_desde, tramos))
                 if sig and sig[0].lower() in SUJETO:
                     idx = 0 if SUJETO[sig[0].lower()] == MASC else 1
                     genero[encontrados[0][1]][idx] += 1.0
@@ -279,6 +364,14 @@ def analizar(parrafos, minimo=3):
             grupos[destino].add(n)
         elif n in personas:
             grupos[n] = {n}
+    # apodos: «Luc» es el principio de «Luciano» (y de ningún otro nombre): mismo personaje
+    for corto in sorted((g for g in list(grupos) if len(g.split()) == 1), key=len):
+        if corto not in grupos or len(corto) < 3:
+            continue
+        largos = [g for g in grupos if g != corto and len(g.split()) == 1 and len(g) > len(corto)
+                  and g.lower().startswith(corto.lower())]
+        if len(largos) == 1:
+            grupos[largos[0]] |= grupos.pop(corto)
     resultado = []
     for principal, miembros in grupos.items():
         total = sum(menciones[m] for m in miembros)
@@ -336,4 +429,12 @@ def analizar(parrafos, minimo=3):
 
 
 def analizar_epub(ruta, minimo=3):
-    return analizar(parrafos_epub(ruta), minimo)
+    documentos = list(documentos_epub(ruta))
+    r = analizar((p for _, ps in documentos for p in ps), minimo)
+    r['capitulos'] = narradores_por_capitulo(documentos, r['personajes'])
+    if len(set(r['capitulos'].values())) > 1:
+        r['narrador']['persona'] = 'varios'          # cada capítulo lo narra un personaje
+        r['narrador'].pop('posible_nombre', None)
+    elif r['capitulos']:
+        r['narrador']['posible_nombre'] = next(iter(r['capitulos'].values()))
+    return r

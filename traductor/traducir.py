@@ -113,6 +113,8 @@ IMPORTACION = os.environ.get('TRADUCTOR_IMPORTACION', '').strip()
 PERSONAJES = os.environ.get('TRADUCTOR_PERSONAJES', '1').strip().lower() not in ('0', 'no', 'false', 'off')
 NOMBRES = None        # sustitucion.Sustituidor del libro que se está traduciendo
 CONTEXTO = ''         # nota para los motores que admiten contexto (DeepL, IA)
+CONTEXTO_LIBRO = ''   # la del libro entero
+CONTEXTOS = {}        # la de cada capítulo cuando cada uno lo narra un personaje distinto
 ESPERA_IMPORTACION = int(os.environ.get('TRADUCTOR_ESPERA_IMPORTACION', '600') or 600)
 LIMITE_PAGO = int(os.environ.get('TRADUCTOR_LIMITE_PAGO', '0') or 0)
 BATCH_ITEMS = 25          # fragmentos por petición
@@ -672,6 +674,7 @@ def aplicar_metadatos(opf, md):
 
 
 def translate_epub(src, dst, tr, progreso=None, metadatos=None):
+    global CONTEXTO
     zin = zipfile.ZipFile(src)
     container = etree.fromstring(zin.read('META-INF/container.xml'))
     opf_path = container.find('.//{*}rootfile').get('full-path')
@@ -691,6 +694,7 @@ def translate_epub(src, dst, tr, progreso=None, metadatos=None):
             mt = types.get(info.filename, '')
             if mt.endswith(('xhtml+xml', 'html')):
                 hecho += 1
+                CONTEXTO = CONTEXTOS.get(info.filename, CONTEXTO_LIBRO)   # narrador del capítulo
                 data = translate_xhtml(data, tr, label=info.filename)
                 log('  %d/%d %s' % (hecho, total, info.filename))
                 if progreso:
@@ -1110,8 +1114,8 @@ def uuid_biblioteca(library):
 def preparar_personajes(epub, clave, titulo, serie, indice):
     """Carga la ficha del libro (la crea si el libro no se ha analizado nunca) y prepara
     los nombres sustitutos y el contexto del narrador para los motores."""
-    global NOMBRES, CONTEXTO
-    NOMBRES, CONTEXTO = None, ''
+    global NOMBRES, CONTEXTO, CONTEXTO_LIBRO, CONTEXTOS
+    NOMBRES, CONTEXTO, CONTEXTO_LIBRO, CONTEXTOS = None, '', '', {}
     if not PERSONAJES:
         return
     try:
@@ -1134,16 +1138,32 @@ def preparar_personajes(epub, clave, titulo, serie, indice):
         c.close()
     NOMBRES = sustitucion.Sustituidor(f, DST)
     n = f['narrador']
-    if n['persona'] == 'primera' and n['genero'] in ('masculino', 'femenino'):
-        quien = 'a woman' if n['genero'] == 'femenino' else 'a man'
-        CONTEXTO = ('The story is narrated in the first person by %s%s: words that refer to '
-                    'the narrator ("I", "me") take the %s gender.'
-                    % (quien, ' (%s)' % n['nombre'] if n.get('nombre') else '',
-                       'feminine' if n['genero'] == 'femenino' else 'masculine'))
+    if n['persona'] == 'primera':
+        # el género que se fijó para el narrador o, si no, el de su personaje en la ficha
+        genero = n['genero'] if n['genero'] != 'desconocido' else fichas.genero_de(f, n.get('nombre'))
+        CONTEXTO_LIBRO = contexto_narrador(genero, n.get('nombre'))
+    # varios narradores: cada capítulo con el género de su narrador
+    for archivo, quien in f.get('capitulos', {}).items():
+        texto = contexto_narrador(fichas.genero_de(f, quien), quien)
+        if texto:
+            CONTEXTOS[archivo] = texto
+    CONTEXTO = CONTEXTO_LIBRO
     con = sum(1 for p in f['personajes'] if p['genero'] != 'desconocido')
+    narradores = sorted(set(f.get('capitulos', {}).values()))
     log('  ficha de personajes: %d con género conocido%s%s' % (
         con, '' if NOMBRES.activo else ' (sin nombres sustitutos para este idioma)',
-        '; narrador %s' % n['genero'] if CONTEXTO else ''))
+        '; narradores por capítulo: %s' % ', '.join('%s (%s)' % (q, fichas.genero_de(f, q)) for q in narradores)
+        if narradores else '; narrador %s' % n['genero'] if CONTEXTO_LIBRO else ''))
+
+
+def contexto_narrador(genero, nombre=None):
+    """Nota para DeepL y la IA con el género del narrador en primera persona ('' si no se sabe)."""
+    if genero not in ('masculino', 'femenino'):
+        return ''
+    return ('The story is narrated in the first person by %s%s: words that refer to the '
+            'narrator ("I", "me") take the %s gender.'
+            % ('a woman' if genero == 'femenino' else 'a man', ' (%s)' % nombre if nombre else '',
+               'feminine' if genero == 'femenino' else 'masculine'))
 
 
 def resumen_personajes():
@@ -1155,8 +1175,16 @@ def resumen_personajes():
 
 def mostrar_ficha(f, lugares=()):
     n = f['narrador']
-    log('narrador: %s persona, género %s%s' % (n['persona'], n['genero'],
-                                             ' (corregido)' if n.get('origen') == 'usuario' else ''))
+    if f.get('capitulos'):
+        cuenta = {}
+        for quien in f['capitulos'].values():
+            cuenta[quien] = cuenta.get(quien, 0) + 1
+        log('narradores en primera persona, uno por capítulo: %s' % ', '.join(
+            '%s (%s, %d capítulos)' % (q, fichas.genero_de(f, q), k)
+            for q, k in sorted(cuenta.items(), key=lambda x: -x[1])))
+    else:
+        log('narrador: %s persona, género %s%s' % (n['persona'], n['genero'],
+                                                 ' (corregido)' if n.get('origen') == 'usuario' else ''))
     if not f['personajes']:
         log('no se han detectado personajes')
     else:

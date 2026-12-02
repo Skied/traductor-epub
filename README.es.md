@@ -381,6 +381,14 @@ la traducción fijada en la ficha.
 - El **narrador en primera persona** («I was tired») no se resuelve así: si su género está en
   la ficha, se envía como contexto a DeepL (`context`, que no se cobra) y a los motores de IA.
   Edge y Google no admiten contexto.
+- **Varios narradores en primera persona** (uno por capítulo, como en muchas novelas
+  románticas): si el título del capítulo es el nombre de un personaje («Revea», «Chapter 3 -
+  Kaiden», «Epilogue: Revea») y el capítulo está en primera persona, ese personaje lo narra.
+  Cada capítulo se traduce entonces con el género de su narrador como contexto, tomado de la
+  ficha de ese personaje (si lo corriges una vez, vale para todos sus capítulos). Los nombres
+  dentro de los diálogos no cuentan como pista de género (suelen ser vocativos: `"Come here,
+  Revea," he said`), y los apodos se unen al nombre completo cuando son su principio («Luc» →
+  «Luciano»).
 - `--sin-personajes` (o `TRADUCTOR_PERSONAJES=0`) traduce sin usar la ficha.
 
 ### Bueno saber

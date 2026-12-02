@@ -45,6 +45,13 @@ CREATE TABLE IF NOT EXISTS narradores (
     nombre     TEXT,                  -- personaje que narra (primera persona), si se sabe
     origen     TEXT NOT NULL DEFAULT 'auto'
 );
+CREATE TABLE IF NOT EXISTS capitulos (   -- libros con varios narradores en primera persona
+    clave      TEXT NOT NULL,         -- libro
+    archivo    TEXT NOT NULL,         -- documento del capítulo dentro del EPUB
+    narrador   TEXT NOT NULL,         -- personaje que lo narra
+    origen     TEXT NOT NULL DEFAULT 'auto',
+    PRIMARY KEY (clave, archivo)
+);
 """
 
 
@@ -102,6 +109,11 @@ def guardar_analisis(c, clave, titulo, serie, indice, idioma, resultado):
         elif fila['origen'] == 'auto':
             c.execute('UPDATE narradores SET persona = ?, genero = ?, nombre = ? WHERE ambito = ?',
                       (n['persona'], n['genero'], n.get('posible_nombre'), amb))
+        # narrador de cada capítulo (es del libro, no de la serie)
+        for archivo, narrador in (resultado.get('capitulos') or {}).items():
+            c.execute('INSERT INTO capitulos (clave, archivo, narrador) VALUES (?, ?, ?) '
+                      'ON CONFLICT(clave, archivo) DO UPDATE SET narrador = excluded.narrador '
+                      "WHERE capitulos.origen = 'auto'", (clave, archivo, narrador))
     return amb
 
 
@@ -115,7 +127,18 @@ def ficha(c, clave, serie=''):
                      (amb,)).fetchone()
     narrador = dict(fila) if fila else {'persona': 'tercera', 'genero': 'desconocido',
                                         'nombre': None, 'origen': 'auto'}
-    return {'ambito': amb, 'narrador': narrador, 'personajes': personajes}
+    capitulos = {r['archivo']: r['narrador'] for r in c.execute(
+        'SELECT archivo, narrador FROM capitulos WHERE clave = ?', (clave,))}
+    return {'ambito': amb, 'narrador': narrador, 'personajes': personajes, 'capitulos': capitulos}
+
+
+def genero_de(f, nombre):
+    """Género de un personaje de la ficha por su nombre o un alias."""
+    bajo = (nombre or '').lower()
+    for p in f['personajes']:
+        if p['nombre'].lower() == bajo or bajo in (a.lower() for a in p['alias']):
+            return p['genero']
+    return 'desconocido'
 
 
 def corregir_personaje(c, amb, nombre, **campos):
