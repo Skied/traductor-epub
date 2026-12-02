@@ -63,8 +63,10 @@ from pathlib import Path
 from lxml import etree
 
 import conversor
+import fichas
 import idiomas
 import motores_ia
+import personajes
 
 LIBRARY = os.environ.get('TRADUCTOR_LIBRARY', '/srv/calibre/Mi Biblioteca')
 APP_DB = os.environ.get('TRADUCTOR_APP_DB', '/var/lib/calibre-web/app.db')
@@ -1071,6 +1073,87 @@ def translate_file(path, output, reiniciar=False):
     return 0
 
 
+def ruta_fichas():
+    return Path(os.environ.get('TRADUCTOR_FICHAS') or WORK / 'personajes.db')
+
+
+def uuid_biblioteca(library):
+    """Identificador único de la biblioteca de Calibre (solo lectura)."""
+    try:
+        c = sqlite3.connect('file:%s?mode=ro' % urllib.request.pathname2url(
+            str(Path(library) / 'metadata.db')), uri=True, timeout=30)
+        try:
+            fila = c.execute('SELECT uuid FROM library_id').fetchone()
+        finally:
+            c.close()
+        return fila[0] if fila else 'biblioteca'
+    except sqlite3.Error:
+        return 'biblioteca'
+
+
+def mostrar_ficha(f, lugares=()):
+    n = f['narrador']
+    log('narrador: %s persona, género %s%s' % (n['persona'], n['genero'],
+                                             ' (corregido)' if n.get('origen') == 'usuario' else ''))
+    if not f['personajes']:
+        log('no se han detectado personajes')
+    else:
+        log('\n%-24s %-12s %9s %9s  %s' % ('personaje', 'género', 'menciones', 'confianza', 'alias'))
+        for p in f['personajes']:
+            marca = ' *' if p['origen'] == 'usuario' else ''
+            log('%-24s %-12s %9d %9s  %s%s' % (p['nombre'][:24], p['genero'], p['menciones'],
+                                             '%d%%' % round(100 * p['confianza']) if p['genero'] != 'desconocido' else '-',
+                                             ', '.join(p['alias']), marca))
+    if n.get('nombre'):
+        log('narra: %s%s' % (n['nombre'], '' if n.get('origen') == 'usuario'
+                                         else ' (deducido; indica su género en la ficha)'))
+    if lugares:
+        log('\nlugares y otros nombres (no se tratan como personajes): %s' % ', '.join(lugares))
+    log('\nficha: %s  (%s)' % (f['ambito'], ruta_fichas()))
+
+
+def detectar_personajes(archivo=None, library=None, book_id=None):
+    """Analiza el libro (solo lo lee), guarda la ficha y la muestra."""
+    if SRC not in ('en', 'auto'):
+        log('aviso: la detección de personajes está pensada para libros en inglés')
+    with tempfile.TemporaryDirectory(dir=WORK) as tmp:
+        if archivo:
+            src = Path(archivo).resolve()
+            if not src.is_file():
+                log('no existe el archivo: %s' % src)
+                return 2
+            epub = str(src)
+            if src.suffix.lower() != '.epub':
+                try:
+                    epub = conversor.a_epub(src, tmp, CONVERSOR, log)
+                except conversor.ConversionError as e:
+                    log('no se puede analizar: %s' % e)
+                    return 2
+            titulo, serie, indice = personajes.metadatos_epub(epub)
+            clave = 'archivo:' + hashlib.sha1(src.read_bytes()).hexdigest()[:16]
+            titulo = titulo or src.stem
+        else:
+            info = book_info(library, book_id)
+            if not info:
+                log('libro %d: no existe en la biblioteca' % book_id)
+                return 2
+            epub = source_epub(info, tmp)
+            if not epub:
+                log('libro %d: sin EPUB ni formato convertible' % book_id)
+                return 2
+            titulo, serie, indice = info['title'], info.get('series') or '', info.get('series_index') or ''
+            clave = 'calibre:%s:%d' % (uuid_biblioteca(library), book_id)
+        log('analizando «%s»%s' % (titulo, ' (serie «%s» #%s)' % (serie, indice) if serie else ''))
+        resultado = personajes.analizar_epub(epub)
+    c = fichas.abrir(ruta_fichas())
+    try:
+        amb = fichas.guardar_analisis(c, clave, titulo, serie, indice, SRC, resultado)
+        mostrar_ficha(fichas.ficha(c, clave, serie), resultado['lugares'])
+    finally:
+        c.close()
+    return 0
+
+
 def main():
     global MOTORES, RESPALDO, USAR_RESPALDO, WORK, CONVERSOR, SRC, DST
     ap = argparse.ArgumentParser(
@@ -1091,6 +1174,9 @@ def main():
     ap.add_argument('--conversor', choices=conversor.CONVERSORES,
                     help='herramienta para pasar a EPUB: auto (por defecto: Calibre si está; si no, '
                          'pandoc o mobi según el formato), calibre, pandoc o mobi')
+    ap.add_argument('--personajes', action='store_true',
+                    help='con un archivo o --book: detecta los personajes del libro (nombre, alias, '
+                         'género) y guarda la ficha; no traduce ni modifica nada')
     ap.add_argument('--herramientas', action='store_true',
                     help='muestra qué conversores hay instalados y qué formatos admite cada uno')
     ap.add_argument('-o', '--salida',
@@ -1148,6 +1234,8 @@ def main():
         return 2
     if a.reiniciar and not a.archivo:
         ap.error('--reiniciar se usa junto con un archivo')
+    if a.personajes and not (a.archivo or a.book):
+        ap.error('--personajes se usa junto con un archivo o con --book')
     if a.motores:
         MOTORES = a.motores
     if a.respaldo:
@@ -1167,6 +1255,11 @@ def main():
         return 2
     if a.pendientes:
         return listar_pendientes()
+    if a.personajes:
+        # solo lee el libro: no hace falta motor de traducción
+        if a.archivo:
+            return detectar_personajes(archivo=a.archivo)
+        return detectar_personajes(library=a.library, book_id=a.book)
     if a.continuar is not None and not (a.de or a.destino):
         # se retoma con los mismos idiomas con los que se empezó
         lista = pendientes()

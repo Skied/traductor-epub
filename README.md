@@ -328,6 +328,36 @@ python3 traductor/traducir.py --herramientas
 python3 traductor/traducir.py "My book.docx" --conversor pandoc
 ```
 
+### Character detection (experimental)
+
+A first step towards keeping characters' gender consistent in the translation. It is free and
+runs locally (no external service), for books in English:
+
+```bash
+python3 traductor/traducir.py "My book.epub" --personajes
+# or a book from the Calibre library (read only)
+python3 traductor/traducir.py --book 123 --library "/path/library" --personajes
+```
+
+It lists the characters with their aliases, gender (masculine, feminine or unknown) and a
+confidence level, and tells whether the book is narrated in first or third person. It
+neither translates nor modifies anything.
+
+- **How:** names are capitalised words that appear mid-sentence and repeat; gender comes from
+  titles (Mr, Lady, King…) and from the subject pronouns that follow the name ("Elena…
+  she"). Places, adjectives (Imperial…) and common words are filtered out. It takes about a
+  second per novel.
+- **Storage:** an SQLite database of its own (`personajes.db` in the work folder, or
+  `TRADUCTOR_FICHAS`), independent of Calibre. Characters are shared by the **whole series**:
+  the second book starts with those of the first.
+- **Corrections:** each entry records whether it was detected or corrected by a person; a new
+  analysis never overwrites a correction, and in a series a book where a character barely
+  appears doesn't overwrite what another book deduced with more evidence.
+- **Limits:** it is a heuristic. Some demonyms or planets slip through, the same person under
+  two names ("Oliver" and "Jole") is not merged, and the first-person narrator's gender
+  can't be deduced (it suggests who narrates). The editor to correct the sheet and its use
+  during translation are the next steps.
+
 ### Good to know
 
 - A novel takes between **20 minutes and a couple of hours**, depending on the engine and its

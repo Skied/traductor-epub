@@ -326,6 +326,36 @@ python3 traductor/traducir.py --herramientas
 python3 traductor/traducir.py "Mi libro.docx" --conversor pandoc
 ```
 
+### Detección de personajes (experimental)
+
+Primer paso para mantener el género de los personajes en la traducción. Es gratuita y
+funciona en local (sin servicios externos), para libros en inglés:
+
+```bash
+python3 traductor/traducir.py "Mi libro.epub" --personajes
+# o un libro de la biblioteca de Calibre (solo lo lee)
+python3 traductor/traducir.py --book 123 --library "/ruta/biblioteca" --personajes
+```
+
+Muestra los personajes con sus alias, su género (masculino, femenino o desconocido) y un
+grado de confianza, e indica si el libro está narrado en primera o tercera persona. No
+traduce ni modifica nada.
+
+- **Cómo:** los nombres son palabras con mayúscula que aparecen a mitad de frase y se
+  repiten; el género sale de los tratamientos (Mr, Lady, King…) y de los pronombres de
+  sujeto que siguen al nombre («Elena… she»). Se descartan lugares, adjetivos (Imperial…) y
+  palabras corrientes. Tarda alrededor de un segundo por novela.
+- **Dónde se guarda:** en una base de datos SQLite propia (`personajes.db` en la carpeta de
+  trabajo, o `TRADUCTOR_FICHAS`), independiente de Calibre. Los personajes se comparten por
+  **serie**: el segundo libro empieza con los del primero.
+- **Correcciones:** cada dato recuerda si lo detectó el programa o lo corrigió una persona;
+  un análisis nuevo nunca sobrescribe lo corregido, y en una serie un libro donde un
+  personaje sale poco no pisa lo que otro libro dedujo con más pruebas.
+- **Límites:** es una heurística. Se cuelan algunos gentilicios o planetas, no une a la misma
+  persona con dos nombres («Oliver» y «Jole») y no puede deducir el género del narrador en
+  primera persona (sí sugiere quién narra). El editor para corregir la ficha y su uso al
+  traducir son los siguientes pasos.
+
 ### Bueno saber
 
 - Una novela tarda entre **20 minutos y un par de horas**, según el motor y su longitud.
