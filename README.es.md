@@ -401,6 +401,34 @@ la traducción fijada en la ficha.
   `--ver-correcciones` lista todos los cambios; `TRADUCTOR_CORRECCION_GENERO=0` la desactiva.
 - `--sin-personajes` (o `TRADUCTOR_PERSONAJES=0`) traduce sin usar la ficha.
 
+### Revisar las fichas en el navegador (miniweb)
+
+Una pequeña web para revisar y corregir las fichas de personajes (solo usa la biblioteca
+estándar de Python, no hay que instalar nada):
+
+```bash
+python3 traductor/web.py                # http://<equipo>:8090
+```
+
+- Por cada libro o serie: **género** de cada personaje (femenino, masculino o indefinido), el
+  **nombre traducido** (viene relleno con el mismo nombre; cámbialo para traducirlo) y si **es
+  personaje** sí/no (lugares, marcas… detectados por error: dejan de usarse al traducir).
+- El **narrador** del libro (persona, género, quién narra) y el **narrador de cada capítulo**
+  cuando hay varios.
+- Solo se guarda lo que cambias, y queda marcado como tuyo: un nuevo análisis del libro no lo
+  sobrescribe. Las correcciones se aplican desde la siguiente traducción.
+- **Modo sin spoilers** (activado por defecto, el navegador lo recuerda): la lista de
+  personajes y los narradores de cada capítulo quedan ocultos hasta que pides verlos, para
+  revisar un libro que aún no has leído sin descubrir quién aparece.
+- **No pide usuario ni contraseña**: está pensada para la red de casa o una VPN como
+  Tailscale, no para internet. Los formularios llevan un código para que otra web abierta en
+  el mismo navegador no pueda enviar cambios.
+
+| Variable | Por defecto | |
+|---|---|---|
+| `TRADUCTOR_WEB_HOST` / `TRADUCTOR_WEB_PUERTO` | `0.0.0.0` / `8090` | también `--host` / `--puerto` |
+| `TRADUCTOR_FICHAS` | `$TRADUCTOR_WORK/personajes.db` | la base de datos de fichas |
+
 ### Bueno saber
 
 - Una novela tarda entre **20 minutos y un par de horas**, según el motor y su longitud.

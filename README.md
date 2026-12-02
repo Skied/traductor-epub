@@ -401,6 +401,35 @@ name is put back ("Tej estaba cansada"), or the translation set in the sheet.
   `TRADUCTOR_CORRECCION_GENERO=0` turns it off.
 - `--sin-personajes` (or `TRADUCTOR_PERSONAJES=0`) translates without using the sheet.
 
+### Reviewing the sheets in the browser (mini web)
+
+A small web page to review and correct the character sheets (Python standard library only,
+nothing to install):
+
+```bash
+python3 traductor/web.py                # http://<host>:8090
+```
+
+- For each book or series: **gender** of each character (feminine, masculine or undefined),
+  the **translated name** (filled in with the same name; change it to translate it), and
+  **is a character** yes/no (places, brands… detected by mistake: they are no longer used
+  when translating).
+- The **narrator** of the book (person, gender, who narrates it) and the **narrator of each
+  chapter** when there are several.
+- Only what you change is saved, and it is marked as yours: a new analysis of the book won't
+  overwrite it. Corrections are applied from the next translation onwards.
+- **Spoiler-free mode** (on by default, remembered by the browser): the character list and the
+  chapter narrators stay hidden until you ask to see them, so reviewing a book you haven't
+  read yet doesn't reveal who appears in it.
+- It has **no login**: it is meant for your home network or a VPN such as Tailscale, not for
+  the internet. Forms carry a token so another website open in the same browser can't send
+  changes.
+
+| Variable | Default | |
+|---|---|---|
+| `TRADUCTOR_WEB_HOST` / `TRADUCTOR_WEB_PUERTO` | `0.0.0.0` / `8090` | also `--host` / `--puerto` |
+| `TRADUCTOR_FICHAS` | `$TRADUCTOR_WORK/personajes.db` | the sheets database |
+
 ### Good to know
 
 - A novel takes between **20 minutes and a couple of hours**, depending on the engine and its

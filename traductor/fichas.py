@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS personajes (
     menciones  INTEGER NOT NULL DEFAULT 0,
     confianza  REAL NOT NULL DEFAULT 0,
     origen     TEXT NOT NULL DEFAULT 'auto', -- auto | usuario
+    ignorar    INTEGER NOT NULL DEFAULT 0,    -- 1: no es un personaje (lugar, gentilicio...)
     UNIQUE (ambito, nombre)
 );
 CREATE TABLE IF NOT EXISTS narradores (
@@ -64,6 +65,11 @@ def abrir(ruta):
     c = sqlite3.connect(str(ruta), timeout=30)
     c.row_factory = sqlite3.Row
     c.executescript(ESQUEMA)
+    # bases de datos creadas con versiones anteriores
+    columnas = {r['name'] for r in c.execute('PRAGMA table_info(personajes)')}
+    if 'ignorar' not in columnas:
+        with c:
+            c.execute('ALTER TABLE personajes ADD COLUMN ignorar INTEGER NOT NULL DEFAULT 0')
     return c
 
 
@@ -120,9 +126,8 @@ def guardar_analisis(c, clave, titulo, serie, indice, idioma, resultado):
 def ficha(c, clave, serie=''):
     """Ficha que usa un libro: personajes de su serie (o del libro) y narrador."""
     amb = ambito(clave, serie)
-    personajes = [dict(r, alias=json.loads(r['alias'])) for r in c.execute(
-        'SELECT nombre, alias, genero, traducir, traduccion, menciones, confianza, origen '
-        'FROM personajes WHERE ambito = ? ORDER BY menciones DESC, nombre', (amb,))]
+    # los marcados como «no es un personaje» no se usan al traducir
+    personajes = [p for p in personajes_de(c, amb) if not p['ignorar']]
     fila = c.execute('SELECT persona, genero, nombre, origen FROM narradores WHERE ambito = ?',
                      (amb,)).fetchone()
     narrador = dict(fila) if fila else {'persona': 'tercera', 'genero': 'desconocido',
@@ -130,6 +135,59 @@ def ficha(c, clave, serie=''):
     capitulos = {r['archivo']: r['narrador'] for r in c.execute(
         'SELECT archivo, narrador FROM capitulos WHERE clave = ?', (clave,))}
     return {'ambito': amb, 'narrador': narrador, 'personajes': personajes, 'capitulos': capitulos}
+
+
+def personajes_de(c, amb):
+    """Todos los personajes de un ámbito, también los marcados como «no es un personaje»."""
+    return [dict(r, alias=json.loads(r['alias'])) for r in c.execute(
+        'SELECT id, nombre, alias, genero, traducir, traduccion, menciones, confianza, origen, ignorar '
+        'FROM personajes WHERE ambito = ? ORDER BY ignorar, menciones DESC, nombre', (amb,))]
+
+
+def listar_ambitos(c):
+    """Fichas que hay en la base de datos (una por serie o por libro sin serie)."""
+    grupos = {}
+    for r in c.execute('SELECT clave, titulo, serie, indice, analizado FROM libros ORDER BY serie, indice, titulo'):
+        amb = ambito(r['clave'], r['serie'] or '')
+        g = grupos.setdefault(amb, {'ambito': amb, 'serie': r['serie'] or '', 'libros': []})
+        g['libros'].append(dict(r))
+    out = []
+    for amb, g in grupos.items():
+        cuenta = c.execute("SELECT COUNT(*), SUM(genero != 'desconocido') FROM personajes "
+                           'WHERE ambito = ? AND ignorar = 0', (amb,)).fetchone()
+        n = c.execute('SELECT persona, genero FROM narradores WHERE ambito = ?', (amb,)).fetchone()
+        claves = [l['clave'] for l in g['libros']]
+        capitulos = c.execute('SELECT COUNT(DISTINCT narrador) FROM capitulos WHERE clave IN (%s)'
+                              % ','.join('?' * len(claves)), claves).fetchone()[0]
+        g.update(titulo=g['serie'] or g['libros'][0]['titulo'], personajes=cuenta[0] or 0,
+                 con_genero=cuenta[1] or 0, persona=n['persona'] if n else 'tercera',
+                 genero_narrador=n['genero'] if n else 'desconocido', narradores=capitulos)
+        out.append(g)
+    return sorted(out, key=lambda g: g['titulo'].lower())
+
+
+def ficha_ambito(c, amb):
+    """Todo lo de un ámbito para la miniweb: libros, personajes, narrador y capítulos."""
+    libros = [dict(r) for r in c.execute('SELECT clave, titulo, serie, indice FROM libros ORDER BY indice, titulo')
+              if ambito(r['clave'], r['serie'] or '') == amb]
+    fila = c.execute('SELECT persona, genero, nombre, origen FROM narradores WHERE ambito = ?', (amb,)).fetchone()
+    for l in libros:
+        l['capitulos'] = [dict(r) for r in c.execute(
+            'SELECT archivo, narrador, origen FROM capitulos WHERE clave = ? ORDER BY archivo', (l['clave'],))]
+    return {'ambito': amb, 'libros': libros, 'personajes': personajes_de(c, amb),
+            'narrador': dict(fila) if fila else {'persona': 'tercera', 'genero': 'desconocido',
+                                                 'nombre': None, 'origen': 'auto'}}
+
+
+def corregir_capitulo(c, clave, archivo, narrador):
+    """Cambia quién narra un capítulo (corrección manual)."""
+    with c:
+        if narrador:
+            c.execute("INSERT INTO capitulos (clave, archivo, narrador, origen) VALUES (?, ?, ?, 'usuario') "
+                      "ON CONFLICT(clave, archivo) DO UPDATE SET narrador = excluded.narrador, origen = 'usuario'",
+                      (clave, archivo, narrador))
+        else:
+            c.execute('DELETE FROM capitulos WHERE clave = ? AND archivo = ?', (clave, archivo))
 
 
 def genero_de(f, nombre):
@@ -143,7 +201,7 @@ def genero_de(f, nombre):
 
 def corregir_personaje(c, amb, nombre, **campos):
     """Corrección manual (la usarán la miniweb y las pruebas): marca el dato como «usuario»."""
-    permitidos = {'genero', 'traducir', 'traduccion', 'alias'}
+    permitidos = {'genero', 'traducir', 'traduccion', 'alias', 'ignorar'}
     cambios = {k: (json.dumps(v, ensure_ascii=False) if k == 'alias' else v)
                for k, v in campos.items() if k in permitidos}
     if not cambios:
