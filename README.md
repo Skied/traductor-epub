@@ -9,8 +9,9 @@ Translates EPUB books between **150+ languages** (English → Spanish by default
   `python3 traductor/traducir.py book.epub`
   ([quick guide](#translating-a-book-from-the-command-line-without-docker)).
 - **With Calibre-Web or [Calibre-Web Automated](#with-calibre-web-automated) (in Docker)**:
-  every night it translates the books you put on the **"Libros pendientes de traducir"**
-  ("books to translate") shelf.
+  it translates the books you put on the **"Libros pendientes de traducir"** ("books to
+  translate") shelf as soon as you add them, and resumes anything cut short at a fixed time
+  every day.
 
 With Calibre-Web:
 
@@ -189,11 +190,43 @@ docker compose run --rm traductor ahora
 docker compose run --rm traductor --book 123 --no-shelf
 ```
 
+## When it translates
+
+`vigilar.py` checks the shelf every `TRADUCTOR_VIGILAR` seconds (30 by default):
+
+- **As soon as you add a book** to the "to translate" shelf it starts a run, without
+  waiting for the night. If a run is already going, the book is translated when it ends.
+- **Once a day, at `TRADUCTOR_HORA`**, it does the daily run: it resumes whatever was cut
+  short by `TRADUCTOR_DURACION_MAX` and retries what failed. Books that fail (e.g. one that
+  only exists as a PDF) don't start new runs: they're only retried in the daily one.
+- With `TRADUCTOR_HORA=calibre-web` the daily time is the start time of **Calibre-Web's
+  scheduled tasks** (*Admin → Scheduled Tasks → Start time*), so you change it there,
+  without restarting anything. Calibre-Web's duration (60 minutes at most) is not used;
+  the translation's limit is still `TRADUCTOR_DURACION_MAX`.
+
+### Without Docker (systemd)
+
+`systemd/` has two units: `traductor.service` does one run and
+`traductor-vigilante.service` starts it when due (it runs as root only so it can start the
+other one; it opens `app.db` read-only). With the `.py` files from `traductor/` in
+`/opt/traductor`:
+
+```bash
+sudo cp systemd/traductor.service systemd/traductor-vigilante.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now traductor-vigilante.service
+journalctl -u traductor-vigilante -u traductor -f     # watch what it does
+```
+
+Variables go in `/etc/traductor.env` (optional). The watcher uses Calibre-Web's time by
+default.
+
 ## Variables
 
 | Variable | Default | Description |
 |---|---|---|
-| `TRADUCTOR_HORA` | `22:00` | Time of the daily run |
+| `TRADUCTOR_HORA` | `22:00` | Time of the daily run (`HH:MM` or `calibre-web`) |
+| `TRADUCTOR_VIGILAR` | `30` | Seconds between shelf checks |
 | `TRADUCTOR_DURACION_MAX` | `5h30m` | Maximum time per run |
 | `TRADUCTOR_ORIGEN` | `en` | Original language (or `auto`) |
 | `TRADUCTOR_DESTINO` | `es` | Language to translate into |

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Punto de entrada del contenedor.
-#   (sin argumentos)  espera cada día a TRADUCTOR_HORA y hace una pasada
+#   (sin argumentos)  vigila la estantería: hace una pasada en cuanto se añade un libro
+#                     y otra cada día a TRADUCTOR_HORA (HH:MM o calibre-web)
 #   ahora             hace una pasada inmediata y termina
 #   <otros>           se pasan tal cual a traducir.py (p. ej. --book 123 --no-shelf)
 set -u
@@ -47,18 +48,5 @@ if [ $# -gt 0 ]; then
     exec python3 /app/traducir.py "$@"
 fi
 
-hora="${TRADUCTOR_HORA:-22:00}"
-if ! date -d "$hora" >/dev/null 2>&1; then
-    echo "TRADUCTOR_HORA no válida: '$hora' (formato HH:MM)"; exit 2
-fi
-echo "traductor listo: pasada diaria a las $hora (${TZ:-UTC})"
-while true; do
-    ahora=$(date +%s)
-    objetivo=$(date -d "$hora" +%s)
-    [ "$objetivo" -le "$ahora" ] && objetivo=$(date -d "tomorrow $hora" +%s)
-    echo "próxima pasada: $(date -d "@$objetivo" '+%Y-%m-%d %H:%M')"
-    sleep $((objetivo - ahora))
-    echo "=== pasada $(date '+%Y-%m-%d %H:%M') ==="
-    pasada
-    echo "=== fin de la pasada (código $?) ==="
-done
+# vigilar.py lanza «programador ahora» (una pasada) cuando toca; valida TRADUCTOR_HORA
+exec python3 /app/vigilar.py --ejecutar "programador ahora"

@@ -22,6 +22,7 @@ ENV QT_QPA_PLATFORM=offscreen \
     TRADUCTOR_APP_DB=/calibre-web/app.db \
     TRADUCTOR_WORK=/datos \
     TRADUCTOR_HORA=22:00 \
+    TRADUCTOR_VIGILAR=30 \
     TRADUCTOR_DURACION_MAX=5h30m \
     TRADUCTOR_CONVERTIR=1
 
@@ -35,6 +36,6 @@ RUN chmod 755 /usr/local/bin/programador /app/*.py \
 
 VOLUME ["/datos"]
 ENTRYPOINT ["programador"]
-# sin argumentos: espera cada día a TRADUCTOR_HORA y traduce.
+# sin argumentos: traduce en cuanto se añade un libro a la estantería y cada día a TRADUCTOR_HORA.
 # con argumentos: los pasa a traducir.py (p. ej. "--book 123 --no-shelf") o
 # "ahora" para lanzar una pasada inmediata.

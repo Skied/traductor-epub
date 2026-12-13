@@ -1,0 +1,20 @@
+# Una pasada de traducción. La lanza traductor-vigilante.service (no necesita timer).
+# Instalar en /etc/systemd/system/; el traductor va en /opt/traductor (los .py de traductor/).
+[Unit]
+Description=Convierte a EPUB y traduce los libros de la estantería «Libros pendientes de traducir»
+After=network-online.target calibre-web.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=calibre
+Group=calibre
+EnvironmentFile=-/etc/traductor.env
+# antes de traducir: EPUB para los libros en el idioma de destino que no lo tienen (si falla, se traduce igual)
+ExecStartPre=-/usr/bin/python3 /opt/traductor/convertir_epub.py
+ExecStart=/usr/bin/python3 /opt/traductor/traducir.py --estanteria
+StateDirectory=traductor
+Nice=10
+IOSchedulingClass=idle
+# tiempo máximo por pasada: si no ha terminado se corta y sigue en la siguiente
+RuntimeMaxSec=5h30min

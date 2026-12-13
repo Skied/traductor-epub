@@ -1,0 +1,20 @@
+# Lanza traductor.service en cuanto se añade un libro a la estantería y una vez al día
+# a TRADUCTOR_HORA. Con TRADUCTOR_HORA=calibre-web usa la hora de inicio de las tareas
+# programadas de Calibre-Web (Administración → Tareas programadas).
+# Va como root solo para poder arrancar traductor.service; app.db se abre en solo lectura.
+[Unit]
+Description=Vigila la estantería de Calibre-Web y lanza la traducción
+After=calibre-web.service
+
+[Service]
+Environment=TRADUCTOR_HORA=calibre-web TRADUCTOR_VIGILAR=30 PYTHONUNBUFFERED=1
+EnvironmentFile=-/etc/traductor.env
+ExecStart=/usr/bin/python3 /opt/traductor/vigilar.py --unidad traductor.service
+Restart=on-failure
+RestartSec=30
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -9,7 +9,8 @@ ver [Idiomas](#idiomas)). Se puede usar de dos formas:
   `python3 traductor/traducir.py libro.epub`
   ([guía rápida](#traducir-un-libro-por-comandos-sin-docker)).
 - **Con Calibre-Web o [Calibre-Web Automated](#con-calibre-web-automated) (en Docker)**:
-  cada noche traduce los libros que pongas en la estantería **«Libros pendientes de traducir»**.
+  traduce los libros que pongas en la estantería **«Libros pendientes de traducir»** en
+  cuanto los añades, y cada día a una hora fija retoma lo que se cortó.
 
 Con Calibre-Web:
 
@@ -187,11 +188,42 @@ docker compose run --rm traductor ahora
 docker compose run --rm traductor --book 123 --no-shelf
 ```
 
+## Cuándo traduce
+
+`vigilar.py` mira la estantería cada `TRADUCTOR_VIGILAR` segundos (30 por defecto):
+
+- **En cuanto añades un libro** a «Libros pendientes de traducir» lanza una pasada, sin
+  esperar a la noche. Si ya hay una en marcha, el libro se traduce al terminar esa.
+- **Una vez al día, a `TRADUCTOR_HORA`**, hace la pasada diaria: continúa lo que se cortó
+  por `TRADUCTOR_DURACION_MAX` y reintenta lo que falló. Los libros que fallan (p. ej. uno
+  que solo está en PDF) no lanzan pasadas nuevas: se reintentan solo en la diaria.
+- Con `TRADUCTOR_HORA=calibre-web` la hora diaria es la de inicio de las **tareas
+  programadas de Calibre-Web** (*Administración → Tareas programadas → Hora de inicio*): se
+  cambia desde allí, sin reiniciar nada. La duración de Calibre-Web (máximo 60 minutos)
+  no se usa; la de la traducción sigue siendo `TRADUCTOR_DURACION_MAX`.
+
+### Sin Docker (systemd)
+
+En `systemd/` hay dos unidades: `traductor.service` hace una pasada y
+`traductor-vigilante.service` la lanza cuando toca (va como root solo para poder arrancar
+la otra; abre `app.db` en solo lectura). Con los `.py` de `traductor/` en `/opt/traductor`:
+
+```bash
+sudo cp systemd/traductor.service systemd/traductor-vigilante.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now traductor-vigilante.service
+journalctl -u traductor-vigilante -u traductor -f     # ver qué hace
+```
+
+Las variables van en `/etc/traductor.env` (opcional). El vigilante usa por defecto la hora
+de Calibre-Web.
+
 ## Variables
 
 | Variable | Por defecto | Descripción |
 |---|---|---|
-| `TRADUCTOR_HORA` | `22:00` | Hora de la pasada diaria |
+| `TRADUCTOR_HORA` | `22:00` | Hora de la pasada diaria (`HH:MM` o `calibre-web`) |
+| `TRADUCTOR_VIGILAR` | `30` | Segundos entre comprobaciones de la estantería |
 | `TRADUCTOR_DURACION_MAX` | `5h30m` | Tiempo máximo por pasada |
 | `TRADUCTOR_ORIGEN` | `en` | Idioma original (o `auto`) |
 | `TRADUCTOR_DESTINO` | `es` | Idioma al que traducir |

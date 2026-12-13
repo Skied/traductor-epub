@@ -1518,7 +1518,7 @@ def main():
             if Translator.pagado:
                 log('  caracteres enviados a motores de pago hasta ahora: %d' % Translator.pagado)
         except Stop as e:
-            log('  parado: %s; se sigue la próxima noche' % e)
+            log('  parado: %s; se sigue en la próxima pasada' % e)
             return 1
         except Pendiente as e:   # la traducción está hecha y guardada en caché
             log('  aviso: %s' % e)
