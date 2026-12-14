@@ -208,8 +208,8 @@ docker compose run --rm traductor --book 123 --no-shelf
 
 `systemd/` has two units: `traductor.service` does one run and
 `traductor-vigilante.service` starts it when due (it runs as root only so it can start the
-other one; it opens `app.db` read-only). With the `.py` files from `traductor/` in
-`/opt/traductor`:
+other one; it opens `app.db` read-only). With the `.py` files from `traductor/` and the
+`traductor/tipografias/` folder in `/opt/traductor`:
 
 ```bash
 sudo cp systemd/traductor.service systemd/traductor-vigilante.service /etc/systemd/system/
@@ -246,6 +246,8 @@ default.
 | `TRADUCTOR_PERSONAJES` | `1` | `0` to translate without the character sheet |
 | `TRADUCTOR_FICHAS` | `<work>/personajes.db` | Character database |
 | `TRADUCTOR_CORRECCION_GENERO` | `1` | `0` to turn off the female-narrator correction (Spanish) |
+| `TRADUCTOR_FUENTES` | `tipografias/con-remates/` (Literata) | Folder with the font that replaces incomplete embedded serif fonts ([see](#good-to-know)); `no` to not use it |
+| `TRADUCTOR_FUENTES_SIN_REMATES` | `tipografias/sin-remates/` (Source Sans 3) | The same for sans-serif fonts (Arial, Verdana, Calibri...) |
 | `TRADUCTOR_SHELF` | `Libros pendientes de traducir` | Input shelf |
 | `TRADUCTOR_DONE_SHELF` | `Libros traducidos` | Output shelf |
 | `TZ` | `Europe/Madrid` | Time zone |
@@ -475,6 +477,20 @@ python3 traductor/web.py                # http://<host>:8090
 - If an engine loses or alters a tag (the free Google engine, for example), that paragraph is
   translated the old way, without formatting. If even that fails, it is left in the original
   language and a warning is shown.
+- **Drop caps** (the chapter's first letter in its own tag, stuck to the rest of the word) are
+  joined to their word before translating, and the first letter of the translation is put
+  back in the tag afterwards. Otherwise the engine sees "W" and "hen" separately.
+- **Embedded fonts**: many EPUBs ship fonts cut down to the original's letters (no "Í", "Ú" or
+  "Ñ" in an English book), and readers draw "I´ndice" with the accent beside the letter. Fonts
+  missing any letter of the translation are replaced with one of the same kind, each style with
+  its own (regular, italic, bold, bold italic): serif fonts (Georgia, Times...) with the one in
+  `TRADUCTOR_FUENTES`, by default [Literata](https://github.com/googlefonts/literata), and
+  sans-serif ones (Arial, Verdana, Calibri...) with the one in `TRADUCTOR_FUENTES_SIN_REMATES`,
+  by default [Source Sans 3](https://github.com/adobe-fonts/source-sans). Both are OFL-licensed
+  and live in `traductor/tipografias/`. To use another, put its four `.ttf` or `.otf` files in
+  a folder and give its path. With `no` in one variable the other kind is used; with both set
+  to `no`, and always for monospaced fonts, they are removed and the reader uses its own. Only
+  embed fonts whose licence allows it.
 
 ## Tests
 

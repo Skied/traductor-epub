@@ -40,6 +40,7 @@ Uso:
   traducir.py --book ID [--library RUTA] [--no-shelf]   un libro concreto (pruebas)
 """
 import argparse
+import collections
 import datetime
 import hashlib
 import html
@@ -47,6 +48,7 @@ import html.entities
 import io
 import json
 import os
+import posixpath
 import re
 import shutil
 import sqlite3
@@ -65,6 +67,7 @@ from lxml import etree
 import conversor
 import correccion
 import fichas
+import fuentes
 import idiomas
 import motores_ia
 import personajes
@@ -110,9 +113,26 @@ CONVERSOR = os.environ.get('TRADUCTOR_CONVERSOR', 'auto').strip().lower() or 'au
 # Carpeta de importación (Calibre-Web Automated): si se indica, el libro traducido
 # se deja ahí en vez de añadirlo con calibredb, y se espera a que aparezca en la biblioteca
 IMPORTACION = os.environ.get('TRADUCTOR_IMPORTACION', '').strip()
+# Fuentes que sustituyen a las incrustadas a las que les faltan letras de la traducción
+# («Í», «Ú», «Ñ»...): una carpeta para las que tienen remates y otra para las que no, con
+# la normal, la cursiva, la negrita y la negrita cursiva (.ttf u .otf). Vacío: Literata y
+# Source Sans 3 (tipografias/). «no»: se usa la del otro tipo; con los dos en «no» se
+# quitan sin sustituir y el lector usa la suya.
+
+
+def _carpeta_fuentes(variable, defecto):
+    v = os.environ.get(variable, '').strip()
+    if v.lower() in ('0', 'no', 'false', 'off'):
+        return ''
+    return v or str(Path(__file__).resolve().parent / 'tipografias' / defecto)
+
+
+FUENTES = _carpeta_fuentes('TRADUCTOR_FUENTES', 'con-remates')
+FUENTES_SIN_REMATES = _carpeta_fuentes('TRADUCTOR_FUENTES_SIN_REMATES', 'sin-remates')
 # usar la ficha de personajes al traducir (nombres sustitutos y narrador como contexto)
 PERSONAJES = os.environ.get('TRADUCTOR_PERSONAJES', '1').strip().lower() not in ('0', 'no', 'false', 'off')
 NOMBRES = None        # sustitucion.Sustituidor del libro que se está traduciendo
+VOCABULARIO = None    # palabras del libro que se está traduciendo (para las letras capitulares)
 CONTEXTO = ''         # nota para los motores que admiten contexto (DeepL, IA)
 CONTEXTO_LIBRO = ''   # la del libro entero
 CONTEXTOS = {}        # la de cada capítulo cuando cada uno lo narra un personaje distinto
@@ -541,6 +561,81 @@ def restaurar_neutro(texto, mapa):
     return texto
 
 
+# Letra capitular: la primera letra del capítulo en su propia etiqueta, pegada al resto
+# de la palabra («<span class="cap">W</span>hen…»). Con la etiqueta neutra el motor ve
+# «W» y «hen» por separado y devuelve cosas como «Tsaca», «VAlentin» o «P. aris».
+# Puede ir detrás de unas comillas que también van en su etiqueta («<x1>“</x1><x2>S</x2>he»).
+_CAPITULAR = re.compile(
+    r'^((?:\s|<x\d+/>|<x\d+>[^\w<]*</x\d+>|[^\w<])*?)'   # comillas, anclas vacías...
+    r'((?:<x\d+>)+)([^\W\d_])((?:</x\d+>)+)'              # la letra y sus etiquetas
+    r'(?=[\w’\'])')                                       # seguida del resto de la palabra
+_CAPITULAR_DST = re.compile(r'^((?:\s|<x\d+/>|<x\d+>[^\w<]*</x\d+>|[^\w<])*?)([^\w\s<>&]*[^\W\d_])')
+_PALABRA = re.compile(r"\w+(?:['’]\w+)*")
+
+
+class Vocabulario:
+    """Cuántas veces sale cada palabra en el libro: sin distinguir mayúsculas (min) y tal cual (exacta)."""
+
+    def __init__(self, texto):
+        palabras = _PALABRA.findall(texto)
+        self.exacta = collections.Counter(palabras)
+        self.min = collections.Counter(w.lower() for w in palabras)
+
+
+def vocabulario(texto):
+    return Vocabulario(texto)
+
+
+def vocabulario_epub(zin, nombres):
+    """Vocabulario del texto de todas las páginas del libro."""
+    partes = []
+    parser = etree.XMLParser(recover=True, resolve_entities=False, huge_tree=True)
+    for n in nombres:
+        try:
+            root = etree.fromstring(fix_entities(zin.read(n).decode('utf-8', 'replace')).encode('utf-8'), parser)
+        except (etree.XMLSyntaxError, ValueError, KeyError):
+            continue
+        if root is not None:
+            partes.append(''.join(root.itertext()))
+    return Vocabulario(' '.join(partes))
+
+
+def quitar_capitular(texto, vocab=None):
+    """Pega la letra capitular al resto de su palabra para que el motor vea «When
+    Sylvan…». Devuelve (texto, (aperturas, cierres)) o (texto, None) si no hay capitular.
+    Algunos libros no ponen espacio tras una capitular que es una palabra entera
+    («<span>I</span>never»); se separa si en el libro tanto la letra sola («I», con su
+    mayúscula) como el resto («never») son más frecuentes que la unión («inever»).
+    Así «T»+«his» sigue siendo «This» aunque «his» salga más que «this»."""
+    m = _CAPITULAR.match(texto)
+    if not m:
+        return texto, None
+    pre, abre, letra, cierra = m.groups()
+    if re.findall(r'\d+', abre)[::-1] != re.findall(r'\d+', cierra):
+        return texto, None
+    resto = texto[m.end():]
+    sep = ''
+    w = _PALABRA.match(resto)
+    if vocab and w:
+        # el vocabulario incluye este párrafo, donde la unión aparece una vez
+        unida = vocab.min[(letra + w.group()).lower()] - 1
+        if vocab.exacta[letra] > unida and vocab.min[w.group().lower()] > unida:
+            sep = ' '
+    return pre + letra + sep + resto, (abre, cierra)
+
+
+def poner_capitular(texto, capitular):
+    """Vuelve a envolver en la etiqueta de la capitular la primera letra de la traducción,
+    junto con los signos pegados a ella («¿Q», «¡R»): la capitular suele ir flotando a la
+    izquierda, y un «¡» que quedara fuera se pintaría detrás de ella («R¡EVEA!»). Si no
+    encuentra la letra, deja el texto como está y la restauración de las etiquetas neutras
+    fallará (se traduce por el método de siempre)."""
+    m = _CAPITULAR_DST.match(texto)
+    if not capitular or not m:
+        return texto
+    return m.group(1) + capitular[0] + m.group(2) + capitular[1] + texto[m.end():]
+
+
 def set_inner_html(el, frag, tags=()):
     def restore(m):
         i = int(m.group(1))
@@ -612,9 +707,15 @@ def translate_xhtml(data, tr, label=''):
     title = root.find('h:head/h:title', NS)
     srcs = []
     tags_list = []
-    for kind, el in found:
+    capitulares = {}
+    vocab = None
+    for i, (kind, el) in enumerate(found):
         if kind in ('html', 'inline'):
             text, mapa = inner_neutro(el)           # con etiquetas neutras: conserva el formato
+            if mapa and _CAPITULAR.match(text):
+                if vocab is None:
+                    vocab = VOCABULARIO or vocabulario(''.join(body.itertext()))
+                text, capitulares[i] = quitar_capitular(text, vocab)
             srcs.append(text)
             tags_list.append(mapa)
         elif kind == 'head':
@@ -638,10 +739,12 @@ def translate_xhtml(data, tr, label=''):
     if extra:
         title.text = html.unescape(dsts.pop())
     fallos = 0
-    for (kind, el), dst, mapa, src in zip(found, dsts, tags_list, srcs):
+    for i, ((kind, el), dst, mapa, src) in enumerate(zip(found, dsts, tags_list, srcs)):
         if kind in ('html', 'inline'):
             # deja intactos la etiqueta y los atributos propios del elemento
             # (p.ej. <span class="...">); solo se traduce su contenido.
+            if capitulares.get(i):
+                dst = poner_capitular(dst, capitulares[i])
             restaurado = restaurar_neutro(dst, mapa) if mapa else dst
             if restaurado is not None and set_inner_html(el, restaurado):
                 if mapa:
@@ -760,7 +863,7 @@ def aplicar_metadatos(opf, md):
 
 
 def translate_epub(src, dst, tr, progreso=None, metadatos=None):
-    global CONTEXTO, NARRADORA
+    global CONTEXTO, NARRADORA, VOCABULARIO
     zin = zipfile.ZipFile(src)
     container = etree.fromstring(zin.read('META-INF/container.xml'))
     opf_path = container.find('.//{*}rootfile').get('full-path')
@@ -773,35 +876,104 @@ def translate_epub(src, dst, tr, progreso=None, metadatos=None):
     # orden de lectura para que la caché avance en orden
     names = zin.namelist()
     total = sum(1 for n in names if types.get(n, '').endswith(('xhtml+xml', 'html')))
+    VOCABULARIO = vocabulario_epub(zin, [n for n in names if types.get(n, '').endswith(('xhtml+xml', 'html'))])
     hecho = 0
+    salida = []
+    antes, despues = set(), set()          # caracteres del original y de la traducción
+    for info in zin.infolist():
+        data = zin.read(info)
+        mt = types.get(info.filename, '')
+        if mt.endswith(('xhtml+xml', 'html')):
+            hecho += 1
+            CONTEXTO = CONTEXTOS.get(info.filename, CONTEXTO_LIBRO)   # narrador del capítulo
+            NARRADORA = GENEROS.get(info.filename, GENERO_LIBRO) == 'femenino'
+            antes |= fuentes.caracteres(data)
+            data = translate_xhtml(data, tr, label=info.filename)
+            despues |= fuentes.caracteres(data)
+            log('  %d/%d %s' % (hecho, total, info.filename))
+            if progreso:
+                progreso(hecho, total)
+        elif mt == 'application/x-dtbncx+xml':
+            data = translate_ncx(data, tr)
+        elif info.filename == opf_path:
+            for lang in opf.iter('{http://purl.org/dc/elements/1.1/}language'):
+                lang.text = DST
+            spine = opf.find('{*}spine')
+            if spine is not None:
+                if idiomas.es_rtl(DST):
+                    spine.set('page-progression-direction', 'rtl')
+                elif spine.get('page-progression-direction') == 'rtl':
+                    del spine.attrib['page-progression-direction']
+            if metadatos:
+                aplicar_metadatos(opf, metadatos)
+            data = etree.tostring(opf, xml_declaration=True, encoding='utf-8')
+        salida.append((info, data))
+    VOCABULARIO = None
+    # fuentes incrustadas sin las letras nuevas de la traducción («Í», «Ú», «Ñ»...)
+    rotas = fuentes.incompletas({i.filename: d for i, d in salida
+                                 if i.filename.lower().endswith(fuentes.EXTENSIONES)},
+                                despues - antes)
+    if rotas:
+        salida = cambiar_fuentes(salida, rotas, types, opf, opf_path, base)
     with zipfile.ZipFile(dst, 'w') as zout:
-        for info in zin.infolist():
-            data = zin.read(info)
-            mt = types.get(info.filename, '')
-            if mt.endswith(('xhtml+xml', 'html')):
-                hecho += 1
-                CONTEXTO = CONTEXTOS.get(info.filename, CONTEXTO_LIBRO)   # narrador del capítulo
-                NARRADORA = GENEROS.get(info.filename, GENERO_LIBRO) == 'femenino'
-                data = translate_xhtml(data, tr, label=info.filename)
-                log('  %d/%d %s' % (hecho, total, info.filename))
-                if progreso:
-                    progreso(hecho, total)
-            elif mt == 'application/x-dtbncx+xml':
-                data = translate_ncx(data, tr)
-            elif info.filename == opf_path:
-                for lang in opf.iter('{http://purl.org/dc/elements/1.1/}language'):
-                    lang.text = DST
-                spine = opf.find('{*}spine')
-                if spine is not None:
-                    if idiomas.es_rtl(DST):
-                        spine.set('page-progression-direction', 'rtl')
-                    elif spine.get('page-progression-direction') == 'rtl':
-                        del spine.attrib['page-progression-direction']
-                if metadatos:
-                    aplicar_metadatos(opf, metadatos)
-                data = etree.tostring(opf, xml_declaration=True, encoding='utf-8')
+        for info, data in salida:
             comp = zipfile.ZIP_STORED if info.filename == 'mimetype' else zipfile.ZIP_DEFLATED
             zout.writestr(info, data, compress_type=comp)
+
+
+def cambiar_fuentes(salida, rotas, types, opf, opf_path, base):
+    """Cambia las fuentes rotas por las sustitutas (o quita su @font-face): añade las
+    sustitutas al EPUB y al manifiesto, y corrige los @font-face de CSS y páginas."""
+    disponibles = {fuentes.CON: fuentes.sustitutas(FUENTES),
+                   fuentes.SIN: fuentes.sustitutas(FUENTES_SIN_REMATES)}
+    datos = dict((i.filename, d) for i, d in salida)
+    carpeta, n = base + 'tipografias/', 1
+    while any(r.startswith(carpeta) for r in datos):        # el libro ya trae esa carpeta
+        n += 1
+        carpeta = base + 'tipografias-%d/' % n
+    opciones = {tipo: {clave: carpeta + tipo + '/' + nombre for clave, (nombre, _) in d.items()}
+                for tipo, d in disponibles.items()}
+    cambios = {}
+    for ruta in sorted(rotas):
+        e = fuentes.estilo(datos[ruta]) or (False, False, False)
+        # de ancho fijo: sin sustituta (Literata en un texto de tipo código quedaría raro)
+        cambios[ruta] = None if e[2] else (e[0], e[1], fuentes.sin_remates(datos[ruta]))
+    usadas = set()
+    out = []
+    for info, data in salida:
+        mt = types.get(info.filename, '')
+        if mt == 'text/css' or info.filename.lower().endswith('.css') or mt.endswith(('xhtml+xml', 'html')):
+            texto = data.decode('utf-8', 'replace')
+            if '@font-face' in texto.lower():
+                data = fuentes.cambiar_font_face(texto, info.filename, cambios, opciones, usadas).encode('utf-8')
+        out.append([info, data])
+    log('  fuentes incrustadas sin todas las letras de la traducción: %s -> %s'
+        % (', '.join('%s (le faltan %s)' % (posixpath.basename(r), rotas[r]) for r in sorted(rotas)),
+           ', '.join(sorted(disponibles[t][c][0] for t, c in usadas)) or 'la del lector'))
+    nuevas = {opciones[t][c]: (disponibles[t][c][1], 'application/vnd.ms-opentype'
+                               if opciones[t][c].lower().endswith('.otf') else 'application/x-font-truetype')
+              for t, c in usadas}
+    if nuevas:
+        manifest = opf.find('{*}manifest')
+        ns = etree.QName(manifest).namespace
+        ids = {it.get('id') for it in opf.iter('{*}item')}
+        hrefs = {os.path.normpath(base + urllib.request.url2pathname(it.get('href', ''))).replace('\\', '/')
+                 for it in opf.iter('{*}item')}
+        for destino, (data, mt) in sorted(nuevas.items()):
+            if destino not in hrefs:
+                n = 1
+                while 'traductor-fuente-%d' % n in ids:
+                    n += 1
+                ids.add('traductor-fuente-%d' % n)
+                etree.SubElement(manifest, '{%s}item' % ns if ns else 'item',
+                                 id='traductor-fuente-%d' % n, href=destino[len(base):],
+                                 **{'media-type': mt})
+            info = zipfile.ZipInfo(destino, date_time=time.localtime()[:6])
+            out.append([info, data])
+        for par in out:
+            if par[0].filename == opf_path:
+                par[1] = etree.tostring(opf, xml_declaration=True, encoding='utf-8')
+    return [tuple(p) for p in out]
 
 
 # --------------------------------------------------------------- Calibre

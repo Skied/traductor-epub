@@ -57,14 +57,14 @@ class IdaYVuelta(unittest.TestCase):
 
 
 class EnElLibro(unittest.TestCase):
-    def traducir(self, responder):
+    def traducir(self, responder, x=None):
         tmp = Path(tempfile.mkdtemp())
         t = cargar(TRADUCTOR_MOTORES='edge', TRADUCTOR_USAR_RESPALDO='0', TRADUCTOR_PERSONAJES='0')
         t.Translator.ENGINES = t.configurar_motores()
         t.Translator.engine = 0
         tr = t.Translator(tmp / 'cache.json')
-        x = ('<html xmlns="%s"><body><p>She <em class="t">never</em> ran.<br/>The end.</p>'
-             '<p>Plain line.</p></body></html>' % XHTML).encode()
+        x = x or ('<html xmlns="%s"><body><p>She <em class="t">never</em> ran.<br/>The end.</p>'
+                  '<p>Plain line.</p></body></html>' % XHTML).encode()
         enviados = []
 
         def edge(req, timeout=None):
@@ -92,6 +92,76 @@ class EnElLibro(unittest.TestCase):
         self.assertIn('Ella nunca ran.<br/>Fin.', out)            # plan B: sin formato, pero completo
         self.assertTrue(any('' in s for s in enviados))     # segunda vuelta, con marcadores
         self.assertEqual(t.FORMATO['perdido'], 1)
+
+
+
+CAP = '<span class="cap">%s</span>'
+COMILLA = '<span class="cap">“</span><span class="q"><span class="cap">%s</span></span>'
+
+
+class Capitular(unittest.TestCase):
+    """La letra capitular («<span>W</span>hen») no puede llegar al motor partida en dos:
+    salían cosas como «Tsaca», «VAlentin», «P. aris» o «CuandoSylvan» (Shear Instinct)."""
+
+    def setUp(self):
+        self.t = cargar()
+
+    def quitar(self, fragmento, vocab=None):
+        texto, _ = self.t.inner_neutro(p(fragmento))
+        return self.t.quitar_capitular(texto, vocab)
+
+    def test_pega_la_letra_a_su_palabra(self):
+        self.assertEqual(self.quitar(CAP % 'W' + 'hen Sylvan finds me.'),
+                         ('When Sylvan finds me.', ('<x1>', '</x1>')))
+        self.assertEqual(self.quitar(CAP % 'I' + '’m so warm.')[0], 'I’m so warm.')
+        self.assertEqual(self.quitar(COMILLA % 'S' + 'he barked?”'),
+                         ('<x1>“</x1>She barked?”', ('<x2><x3>', '</x3></x2>')))
+
+    def test_capitular_que_es_una_palabra_entera(self):
+        # el libro no pone espacio: «<span>I</span>never realised»
+        vocab = self.t.vocabulario('Inever realised. I never knew. It is what it is. A man.')
+        self.assertEqual(self.quitar(CAP % 'I' + 'never realised.', vocab)[0], 'I never realised.')
+        self.assertEqual(self.quitar(CAP % 'I' + 't is late.', vocab)[0], 'It is late.')
+        # «A» va sola en el capítulo, pero «anyone» no se parte
+        vocab = self.t.vocabulario('A man. Anyone else? Not anyone.')
+        self.assertEqual(self.quitar(CAP % 'A' + 'nyone else?', vocab)[0], 'Anyone else?')
+        # «she» y «he»: la «S» nunca va sola, no se parte aunque «he» sea más frecuente
+        vocab = self.t.vocabulario('he he he she')
+        self.assertEqual(self.quitar(CAP % 'S' + 'he ran.', vocab)[0], 'She ran.')
+        # «t» suelta de «T-shirt» y «his» más frecuente que «this»: sigue siendo «This»
+        vocab = self.t.vocabulario('This man. T-shirt, t-shirt. This is his, his, his.')
+        self.assertEqual(self.quitar(CAP % 'T' + 'his man.', vocab)[0], 'This man.')
+
+    def test_no_toca_lo_que_no_es_capitular(self):
+        for frag in ['<i>Never</i> again.', 'She <i>n</i>ever.', '<b>A</b> man came.',
+                     'Plain text.']:
+            texto, _ = self.t.inner_neutro(p(frag))
+            self.assertEqual(self.t.quitar_capitular(texto), (texto, None), frag)
+
+    def test_poner_capitular(self):
+        cap = ('<x2><x3>', '</x3></x2>')
+        # el «¿» va dentro: la capitular flota a la izquierda y fuera se vería «E¿s que»
+        self.assertEqual(self.t.poner_capitular('<x1>"</x1>¿Es que ladró?', cap),
+                         '<x1>"</x1><x2><x3>¿E</x3></x2>s que ladró?')
+        self.assertEqual(self.t.poner_capitular('¡REVEA!', ('<x1>', '</x1>')), '<x1>¡R</x1>EVEA!')
+        self.assertEqual(self.t.poner_capitular('"¿Qué hace?', ('<x1>', '</x1>')), '<x1>"¿Q</x1>ué hace?')
+        self.assertEqual(self.t.poner_capitular('Cuando Sylvan', ('<x1>', '</x1>')),
+                         '<x1>C</x1>uando Sylvan')
+
+    def test_en_el_libro(self):
+        x = ('<html xmlns="%s"><body><p>%shen Sylvan finds me.</p><p>%snever realised.</p>'
+             '<p>%she barked?” Luc repeats.</p><p>I never knew.</p></body></html>'
+             % (XHTML, CAP % 'W', CAP % 'I', COMILLA % 'S')).encode()
+        frases = {'When Sylvan finds me.': 'Cuando Sylvan me encuentra.',
+                  'I never realised.': 'Nunca me di cuenta.',
+                  '<x1>“</x1>She barked?” Luc repeats.': '<x1>"</x1>¿Ella ladró?", repite Luc.',
+                  'I never knew.': 'Nunca lo supe.'}
+        t, out, enviados = EnElLibro.traducir(self, lambda s: frases.get(s, s), x)
+        self.assertEqual(sorted(enviados), sorted(frases))
+        self.assertIn('<span class="cap">C</span>uando Sylvan me encuentra.', out)
+        self.assertIn('<span class="cap">N</span>unca me di cuenta.', out)
+        self.assertIn('<span class="cap">"</span><span class="q"><span class="cap">¿E</span></span>lla ladró?"', out)
+        self.assertEqual(t.FORMATO['perdido'], 0)
 
 
 if __name__ == '__main__':

@@ -206,7 +206,8 @@ docker compose run --rm traductor --book 123 --no-shelf
 
 En `systemd/` hay dos unidades: `traductor.service` hace una pasada y
 `traductor-vigilante.service` la lanza cuando toca (va como root solo para poder arrancar
-la otra; abre `app.db` en solo lectura). Con los `.py` de `traductor/` en `/opt/traductor`:
+la otra; abre `app.db` en solo lectura). Con los `.py` de `traductor/` y la carpeta
+`traductor/tipografias/` en `/opt/traductor`:
 
 ```bash
 sudo cp systemd/traductor.service systemd/traductor-vigilante.service /etc/systemd/system/
@@ -243,6 +244,8 @@ de Calibre-Web.
 | `TRADUCTOR_PERSONAJES` | `1` | `0` para traducir sin la ficha de personajes |
 | `TRADUCTOR_FICHAS` | `<trabajo>/personajes.db` | Base de datos de personajes |
 | `TRADUCTOR_CORRECCION_GENERO` | `1` | `0` para desactivar la corrección de la narradora (español) |
+| `TRADUCTOR_FUENTES` | `tipografias/con-remates/` (Literata) | Carpeta con la fuente que sustituye a las incrustadas incompletas con remates ([ver](#bueno-saber)); `no` para no usarla |
+| `TRADUCTOR_FUENTES_SIN_REMATES` | `tipografias/sin-remates/` (Source Sans 3) | Lo mismo para las fuentes sin remates (Arial, Verdana, Calibri...) |
 | `TRADUCTOR_SHELF` | `Libros pendientes de traducir` | Estantería de entrada |
 | `TRADUCTOR_DONE_SHELF` | `Libros traducidos` | Estantería de salida |
 | `TZ` | `Europe/Madrid` | Zona horaria |
@@ -473,6 +476,21 @@ python3 traductor/web.py                # http://<equipo>:8090
 - Si un motor pierde o altera una etiqueta (por ejemplo el Google gratuito), ese párrafo se
   traduce como antes, sin formato. Si aun así falla, se deja en el idioma original y se avisa
   en pantalla.
+- **Letras capitulares** (la primera letra del capítulo en su propia etiqueta, pegada al resto
+  de la palabra): se juntan con su palabra antes de traducir y después se vuelve a poner en
+  la etiqueta la primera letra de la traducción. Si no, el motor ve «W» y «hen» por separado.
+- **Fuentes incrustadas**: muchos EPUB traen fuentes recortadas a las letras del original (sin
+  «Í», «Ú» ni «Ñ» en un libro en inglés), y el lector pinta «I´ndice» con la tilde al lado. Las
+  fuentes a las que les falta alguna letra de la traducción se cambian por otra del mismo tipo,
+  cada estilo por el suyo (normal, cursiva, negrita, negrita cursiva): las que tienen remates
+  (Georgia, Times...) por la de `TRADUCTOR_FUENTES`, de serie
+  [Literata](https://github.com/googlefonts/literata), y las que no (Arial, Verdana,
+  Calibri...) por la de `TRADUCTOR_FUENTES_SIN_REMATES`, de serie
+  [Source Sans 3](https://github.com/adobe-fonts/source-sans). Las dos tienen licencia OFL y
+  están en `traductor/tipografias/`. Para usar otra, pon en una carpeta sus cuatro archivos
+  `.ttf` u `.otf` e indica la ruta. Con `no` en una variable se usa la del otro tipo; con las dos
+  en `no`, y siempre con las de ancho fijo, se quitan y el lector usa la suya. Incrusta solo
+  fuentes cuya licencia lo permita.
 
 ## Pruebas
 
